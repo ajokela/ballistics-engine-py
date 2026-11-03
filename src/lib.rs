@@ -760,7 +760,7 @@ pub fn auto_zero_inputs(
             RustAtmosphericConditions {
                 temperature: bi.temperature,
                 pressure: bi.pressure,
-                humidity: bi.humidity_percent(),
+                humidity: bi.humidity_percent,
                 altitude: bi.altitude,
             },
             dict_presence,

@@ -110,7 +110,7 @@ pub(crate) fn full_to_si(inputs: &mut RustBallisticInputs) {
     inputs.wind_angle = inputs.wind_angle.to_radians();
     inputs.muzzle_angle = inputs.muzzle_angle.to_radians();
     inputs.cant_angle = inputs.cant_angle.to_radians();
-    inputs.humidity /= 100.0; // percent -> 0-1 fraction (engine >=0.17.0 multiplies by 100)
+    // humidity stays a PERCENT: engine >=0.50.0 BallisticInputs.humidity_percent is a percent.
 }
 
 /// Velocity-segmented BC pairs (mach, bc) — mirrors ballistics_rust::extract_bc_segments.
@@ -468,7 +468,8 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         wind_angle: opt!("wind_angle", 0.0),
         temperature: opt!("temperature", 15.0),
         pressure: opt!("pressure", 1013.25),
-        humidity: opt!("humidity", 0.0),
+        // Omitted humidity is the engine's 50 % default (was 0 % before the 0.50.0 migration).
+        humidity_percent: opt!("humidity", ::ballistics_engine::DEFAULT_HUMIDITY_PERCENT),
         latitude,
         enable_advanced_effects,
         enable_magnus: enable_advanced_effects,

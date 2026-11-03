@@ -603,6 +603,85 @@ def test_wind_shear_model_default_follows_the_flag():
     )
 
 
+def test_engine_0_50_humidity_units_and_derivatives_height_reference():
+    """Engine 0.50.0 migration. (1) A dict `humidity` is a PERCENT at the Python boundary (the
+    engine field is a percent too, so nothing divides by 100); an omitted one is the engine's
+    50 % default; an out-of-band one raises ValueError with the engine's message. (2) derivatives
+    keeps 0.49.0's height reference: pos.y is measured from the INPUTS' altitude, even though
+    the engine now measures it from the atmosphere tuple's station."""
+    print("test_engine_0_50_humidity_units_and_derivatives_height_reference")
+    import numpy as np
+
+    from ballistics_engine import derivatives, fast_integrate, get_local_atmosphere
+
+    state = np.array([300.0, 0.0, 0.0, 600.0, 0.0, 0.0])
+    atmos = np.array([0.0, 30.0, 1013.25, 1.0])
+
+    def ax(extra):
+        d = dict(BASE_DICT)
+        d.update(extra)
+        return derivatives(0.0, state, d, [], atmos, 0.5, 1000.0, 0.0)[3]
+
+    dry, half, wet, omitted = ax({"humidity": 0.0}), ax({"humidity": 50.0}), ax({"humidity": 100.0}), ax({})
+    check("humidity 0 / 50 / 100 percent fly different air", len({dry, half, wet}) == 3,
+          f"{dry!r} {half!r} {wet!r}")
+    check("omitted humidity is the engine's 50 % default", omitted == half, f"{omitted!r} vs {half!r}")
+    # A fraction misread as a percent would sit at ~1 % (near dry); a percent passed through
+    # untouched sits at its own value: 100 must be the extreme, not 0.01.
+    check("100 percent is the humid extreme, 0 the dry one",
+          (wet - dry) * (half - dry) > 0 and abs(wet - dry) > abs(half - dry),
+          f"{dry!r} {half!r} {wet!r}")
+    for bad in (150.0, -20.0, float("nan")):
+        try:
+            ax({"humidity": bad})
+            check(f"derivatives refuses humidity {bad}", False, "no exception")
+        except ValueError as e:
+            check(f"derivatives refuses humidity {bad} with the engine's message",
+                  "humidity" in str(e).lower(), str(e))
+
+    # fast_integrate: same boundary.
+    init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
+
+    def fast(extra):
+        d = dict(BASE_DICT)
+        d.update(extra)
+        r = fast_integrate(d, [], 300.0, 0.0, init, (0.0, 1.5), atmos)
+        return r["y"][3][-1], r["success"]
+
+    (vd, ok_d), (vw, ok_w) = fast({"humidity": 0.0}), fast({"humidity": 100.0})
+    check("fast_integrate succeeds at 0 and 100 percent", ok_d and ok_w, f"{ok_d} {ok_w}")
+    check("fast_integrate flies humid air differently from dry", vd != vw, f"{vd!r} {vw!r}")
+    try:
+        fast({"humidity": 150.0})
+        check("fast_integrate refuses humidity 150", False, "no exception")
+    except ValueError as e:
+        check("fast_integrate refuses humidity 150 with the engine's message",
+              "humidity" in str(e).lower(), str(e))
+
+    # get_local_atmosphere: dry by default (unchanged), humidity optional.
+    p4 = np.array([0.0, 30.0, 1013.25, 1.0])
+    rho_dry, c_dry = get_local_atmosphere(0.0, p4)
+    rho_wet, c_wet = get_local_atmosphere(0.0, p4, 100.0)
+    check("get_local_atmosphere humid sound speed is higher", c_wet > c_dry, f"{c_dry} {c_wet}")
+
+    # Height reference: absolute altitude 1500 m reached two ways must fly the same air.
+    station = np.array([1500.0, 15.0, 845.0, 0.86])
+
+    def ay(alt_in_dict, y):
+        d = dict(BASE_DICT)
+        d["altitude"] = alt_in_dict
+        st = np.array([300.0, y, 0.0, 600.0, 0.0, 0.0])
+        return derivatives(0.0, st, d, [], station, 0.5, 1000.0, 0.0)[3]
+
+    same_a = ay(1500.0, 0.0)
+    same_b = ay(1000.0, 500.0)   # inputs' altitude 1000 + 500 m up = 1500 m absolute
+    different = ay(1500.0, 500.0)  # 2000 m absolute
+    check("pos.y is measured from the inputs' altitude (0.49.0 reference kept)",
+          same_a == same_b, f"{same_a!r} vs {same_b!r}")
+    check("a different absolute altitude flies different air", different != same_a,
+          f"{different!r} vs {same_a!r}")
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -621,6 +700,7 @@ def main():
         test_monte_carlo_parallel_full_vs_fast_agreement,
         test_monte_carlo_parallel_hit_probability_sane,
         test_wind_shear_model_default_follows_the_flag,
+        test_engine_0_50_humidity_units_and_derivatives_height_reference,
     ]
     for t in tests:
         try:

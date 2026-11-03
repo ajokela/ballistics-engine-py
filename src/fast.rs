@@ -96,12 +96,16 @@ pub fn fast_integrate<'py>(
     } else {
         Some(AtmoSock::new(atmo_segments))
     };
+    // Engine 0.50.0: the kernels take the station WITH its humidity. The tuple converts at the
+    // inputs' humidity (a percent); a refused tuple/humidity surfaces as ValueError with the
+    // engine's message.
+    let atmosphere = legacy_atmosphere((ap[0], ap[1], ap[2], ap[3]), bi.humidity_percent)?;
     let params = FastIntegrationParams {
         horiz,
         vert,
         initial_state: initial_state_arr,
         t_span,
-        atmo_params: (ap[0], ap[1], ap[2], ap[3]),
+        atmosphere,
         atmo_sock,
     };
 
@@ -119,6 +123,20 @@ pub fn fast_integrate<'py>(
     dict.set_item("t_events", t_events)?;
     dict.set_item("success", solution.success)?;
     Ok(dict)
+}
+
+/// Convert a Python-side `(alt, T, P, ratio)` / `(density, sound, 0, 0)` atmosphere tuple plus a
+/// humidity PERCENT into the engine's `KernelAtmosphere`. Refusals (out-of-band humidity,
+/// impossible air, the legacy tuple classes 0.50.0 rejects) become `ValueError`s carrying the
+/// engine's message.
+fn legacy_atmosphere(
+    tuple: (f64, f64, f64, f64),
+    humidity_percent: f64,
+) -> PyResult<::ballistics_engine::KernelAtmosphere> {
+    let rh = ::ballistics_engine::RelativeHumidity::try_percent(humidity_percent)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    ::ballistics_engine::KernelAtmosphere::from_legacy_params(tuple, rh)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Single RK-stage derivatives, mirroring `ballistics_rust.derivatives_rust`:
@@ -209,8 +227,18 @@ pub fn derivatives<'py>(
     // MBA-1137: this per-step derivatives entry backs the deprecated scipy/legacy solver path,
     // not the live fast_integrate path. Per-zone atmosphere is not threaded here (no downrange
     // context per RK stage); pass None so it behaves as single-station, same as today.
+    let atmosphere = legacy_atmosphere(atmos_tuple, bi.humidity_percent)?;
+    // Engine 0.50.0 measures `pos.y` from the tuple's station, not from `inputs.altitude`.
+    // Python callers keep 0.49.0's meaning (height above the INPUTS' altitude) by shifting
+    // pos.y by the difference when the two altitudes differ (standard-air tuples only; a
+    // direct-mode `(density, sound, 0, 0)` tuple has no station). Equal altitudes: no shift.
+    let pos = if atmos_tuple.2 != 0.0 || atmos_tuple.3 != 0.0 {
+        Vector3::new(pos.x, pos.y + (bi.altitude - atmos_tuple.0), pos.z)
+    } else {
+        pos
+    };
     let r = compute_derivatives(
-        pos, vel, &bi, wind_vector, atmos_tuple, bc_used, omega_vec, _t, None,
+        pos, vel, &bi, wind_vector, &atmosphere, bc_used, omega_vec, _t, None,
     );
     Ok(PyArray1::from_vec(py, vec![r[0], r[1], r[2], r[3], r[4], r[5]]))
 }

@@ -59,7 +59,7 @@ fn apply_parameter(inp: &mut RustBallisticInputs, name: &str, value: f64) {
         "altitude" => inp.altitude = value,
         "temperature" => inp.temperature = value,
         "pressure" => inp.pressure = value,
-        "humidity" => inp.humidity = value,
+        "humidity" => inp.humidity_percent = value,
         "latitude" => inp.latitude = Some(value),
         "twist_rate" => inp.twist_rate = value,
         "bullet_length" => inp.bullet_length = value,
@@ -69,8 +69,8 @@ fn apply_parameter(inp: &mut RustBallisticInputs, name: &str, value: f64) {
 }
 
 /// Convert the imperial MC dict to SI for the engine kernel (mirrors
-/// ballistics_rust::monte_carlo_inputs_to_si) PLUS the engine>=0.17.0 humidity
-/// fix: percent -> 0-1 fraction (the kernel multiplies humidity by 100).
+/// ballistics_rust::monte_carlo_inputs_to_si) (humidity stays a percent since
+/// engine 0.50.0).
 fn mc_inputs_to_si(i: &mut RustBallisticInputs) {
     i.target_distance *= 0.9144; // yards -> m
     i.muzzle_velocity *= 0.3048; // fps -> m/s
@@ -88,7 +88,7 @@ fn mc_inputs_to_si(i: &mut RustBallisticInputs) {
     i.wind_speed *= 0.2777778; // km/h -> m/s
     i.wind_angle = i.wind_angle.to_radians(); // degrees -> radians
     i.muzzle_angle = i.muzzle_angle.to_radians(); // degrees -> radians
-    i.humidity /= 100.0; // percent -> 0-1 fraction (engine >=0.17.0 multiplies by 100)
+    // humidity stays a percent (engine >=0.50.0 humidity_percent field).
     crate::fast::geometry_mass_to_si(i); // mass/diameter/length + caliber/weight mirrors
 }
 
@@ -155,7 +155,7 @@ fn solve_via_full_solver(
     let atmosphere = RustAtmosphericConditions {
         temperature: ri.temperature,
         pressure: ri.pressure,
-        humidity: ri.humidity_percent(),
+        humidity: ri.humidity_percent,
         altitude: ri.altitude,
     };
 
@@ -192,7 +192,7 @@ fn solve_via_full_solver(
         ri.altitude,
         Some(resolved_temp_c),
         Some(resolved_pressure_hpa),
-        ri.humidity_percent(),
+        ri.humidity_percent,
     );
     let mach = final_vel / speed_of_sound;
 
@@ -472,7 +472,7 @@ pub fn run_monte_carlo<'py>(
         let r = a.to_rust();
         bi.temperature = r.temperature;
         bi.pressure = r.pressure;
-        bi.humidity = r.humidity / 100.0; // AtmosphericConditions.humidity is percent
+        bi.humidity_percent = r.humidity; // both are percent
         bi.altitude = r.altitude;
         presence = a.presence();
     }

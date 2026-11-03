@@ -90,18 +90,31 @@ pub fn calculate_air_density_cipm(
 /// Local atmosphere at `altitude_m`. `atmos_params` is either a 2-vector of
 /// already-resolved (density, sound) or a 4-vector
 /// (base_altitude_m, base_temp_c, base_pressure_hpa, base_density_ratio).
+/// `humidity_percent` (default 0.0 = dry, the pre-0.50.0 behaviour) is the humidity of the
+/// 4-vector's station; an out-of-band humidity or impossible air raises ValueError with the
+/// engine's message.
 #[pyfunction]
+#[pyo3(signature = (altitude_m, atmos_params, humidity_percent=0.0))]
 pub fn get_local_atmosphere<'py>(
     _py: Python<'py>,
     altitude_m: f64,
     atmos_params: PyReadonlyArray1<'py, f64>,
+    humidity_percent: f64,
 ) -> PyResult<(f64, f64)> {
     let p = atmos_params.as_array();
     match p.len() {
         2 => Ok((p[0], p[1])),
-        4 => Ok(::ballistics_engine::atmosphere::get_local_atmosphere(
-            altitude_m, p[0], p[1], p[2], p[3],
-        )),
+        4 => {
+            let rh = ::ballistics_engine::RelativeHumidity::try_percent(humidity_percent)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let kernel = ::ballistics_engine::KernelAtmosphere::from_legacy_params(
+                (p[0], p[1], p[2], p[3]),
+                rh,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let air = ::ballistics_engine::air_at(&kernel, None, 0.0, altitude_m);
+            Ok((air.density_kg_m3, air.speed_of_sound_mps))
+        }
         n => Err(PyValueError::new_err(format!(
             "Atmosphere params must contain 2 or 4 values, got {n}"
         ))),
