@@ -146,6 +146,14 @@ A Monte Carlo sample keeps the base dict's presence.
 `calculate_zero_angle(inputs, yards, ..., temperature_f=None, pressure_inhg=None, ...)`
 follows the same rule for its keyword arguments.
 
+### Zero target height
+
+In `calculate_zero_angle(inputs, yards, target_height_inches=0.0, ...)` and
+`auto_zero_inputs(inputs, yards, target_height_inches=0.0, ...)`, `target_height_inches` is an
+offset from the line of sight, positive up. 0 (the default) zeroes on the line of sight, as the
+CLI's `ballistics zero` does. (Before this fix the default aimed at the bore line, one sight
+height lower.)
+
 ### `TrajectorySolver`
 
 Trajectory calculation engine.

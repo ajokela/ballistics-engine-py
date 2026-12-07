@@ -281,10 +281,13 @@ def test_auto_zero_then_solve_lands_near_sight_line():
     zeroed = solver_from_dict(zeroed_dict, max_range_m=500.0).solve()
     y_zeroed, _ = yz_at(zeroed.points, 200.0)
 
+    # Trajectory y is measured from the bore at the muzzle; the line of sight sits one sight
+    # height above it, and auto_zero_inputs zeroes on the line of sight by default.
+    sight_yd = d["sight_height_inches"] / 36.0
     check(
         "zeroed POI is much closer to the sight line at zero distance than unzeroed",
-        abs(y_zeroed) < abs(y_unzeroed) * 0.1,
-        f"y_unzeroed={y_unzeroed} y_zeroed={y_zeroed}",
+        abs(y_zeroed - sight_yd) < abs(y_unzeroed - sight_yd) * 0.1,
+        f"y_unzeroed={y_unzeroed} y_zeroed={y_zeroed} sight_yd={sight_yd}",
     )
 
 

@@ -249,6 +249,10 @@ pub fn derivatives<'py>(
 /// dict — and is converted to SI in place. Raises on non-convergence (engine >=0.17.0
 /// returns Err where it previously returned a best-effort angle).
 ///
+/// `target_height_inches` is an OFFSET from the line of sight, positive up. 0 (the default)
+/// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
+/// sight height below it.
+///
 /// `temperature_f` and `pressure_inhg` (absolute station pressure) are readings: a value
 /// passed flies exactly as given, whatever it is and whatever the altitude. Leave one out (or
 /// pass `None`) when there is no reading; it then defaults to 59 °F / 29.92 inHg and keeps the
@@ -284,6 +288,13 @@ pub fn calculate_zero_angle(
     bi.bullet_length *= INCHES_TO_METERS; // inches -> m
     bi.twist_rate *= INCHES_TO_METERS; // inches -> m
     bi.sight_height *= INCHES_TO_METERS; // inches -> m
+    bi.muzzle_height *= INCHES_TO_METERS; // inches -> m
+
+    // The engine takes an ABSOLUTE height in the sight-line frame (bore at muzzle_height, line
+    // of sight at muzzle_height + sight_height); the caller's value is an offset from the line
+    // of sight.
+    let target_height_m =
+        bi.muzzle_height + bi.sight_height + target_height_inches * INCHES_TO_METERS;
 
     let wind = WindConditions {
         speed: wind_speed_mph * 0.44704, // mph -> m/s
@@ -302,7 +313,7 @@ pub fn calculate_zero_angle(
     calculate_zero_angle_with_station_presence(
         bi,
         target_distance_yards * 0.9144, // yards -> m
-        target_height_inches * INCHES_TO_METERS,
+        target_height_m,
         wind,
         atmosphere,
         presence,

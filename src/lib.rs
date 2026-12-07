@@ -732,6 +732,10 @@ impl PyTrajectorySolver {
 /// defaulting to none/standard atmosphere if absent, matching the dict parser's own
 /// defaults). Raises `RuntimeError` on non-convergence.
 ///
+/// `target_height_inches` is an OFFSET from the line of sight, positive up; 0 (the default)
+/// zeroes on the line of sight, as the CLI's `ballistics zero` does. The dict's own
+/// `target_height` key is not used here.
+///
 /// A temperature or pressure that is a reading flies as given: from `atmo`, the ones its
 /// `temperature_supplied` / `pressure_supplied` flags mark; from the dict, a `temperature` or
 /// `pressure` key that is present and not `None`, unless the dict's own `temperature_supplied`
@@ -767,10 +771,15 @@ pub fn auto_zero_inputs(
         ),
     };
 
+    // The engine takes an ABSOLUTE height in the sight-line frame; the caller's value is an
+    // offset from the line of sight (muzzle_height + sight_height).
+    let target_height_m =
+        bi.muzzle_height + bi.sight_height + target_height_inches * INCHES_TO_METERS;
+
     ::ballistics_engine::calculate_zero_angle_with_station_presence(
         bi,
         zero_distance_yards * YARDS_TO_METERS,
-        target_height_inches * INCHES_TO_METERS,
+        target_height_m,
         rust_wind,
         rust_atmo,
         presence,

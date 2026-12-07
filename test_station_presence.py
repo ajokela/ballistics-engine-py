@@ -312,8 +312,54 @@ def test_run_monte_carlo_honours_presence():
     check("dict: pressure_supplied=False restores the omitted rule", d_marked_off == d_omitted)
 
 
+def test_zero_target_height_is_offset_from_line_of_sight():
+    """A zero target height means the LINE OF SIGHT, as the CLI's `ballistics zero` has it
+    (0.51.0: G1 1.1688232421875002 mrad, G7 1.13677978515625 mrad for the load below, and
+    1.5533447265625002 mrad for G7 with a +1.5 in offset). The bore line is one sight height
+    lower, which gave a flatter angle."""
+    print("test_zero_target_height_is_offset_from_line_of_sight")
+    load = {
+        "bc": 0.262,
+        "bullet_weight_grains": 175.0,
+        "muzzle_velocity_fps": 2650.0,
+        "bullet_diameter_inches": 0.308,
+        "sight_height_inches": 1.5,
+        "zero_distance_yards": 100.0,
+        # The CLI integrates with adaptive RK45; the inputs-dict default here is RK4, which
+        # lands 1.5e-6 rad away for G7. Pass the CLI's choice rather than loosen the tolerance.
+        "use_adaptive_rk45": True,
+    }
+    cases = [
+        ("G1", 1.1688232421875002e-3, 0.06696863877414103),
+        ("G7", 1.13677978515625e-3, 0.06513268392524159),
+    ]
+    for model, rad, deg in cases:
+        d = dict(load, drag_model=model)
+        got = {
+            "calculate_zero_angle": calculate_zero_angle(d, 100.0),
+            "auto_zero_inputs": auto_zero_inputs(d, 100.0),
+        }
+        for name, val in got.items():
+            check(f"{name} {model} default zeroes on the line of sight",
+                  abs(val - rad) < 1e-9, f"got {val!r} want {rad!r}")
+            check(f"{name} {model} in degrees", abs(np.degrees(val) - deg) < 1e-7,
+                  f"got {np.degrees(val)!r} want {deg!r}")
+    g7 = dict(load, drag_model="G7")
+    want_up = 1.5533447265625002e-3
+    up1 = calculate_zero_angle(g7, 100.0, target_height_inches=1.5)
+    up2 = auto_zero_inputs(g7, 100.0, target_height_inches=1.5)
+    check("calculate_zero_angle +1.5 in offset is steeper", abs(up1 - want_up) < 1e-9
+          and up1 > calculate_zero_angle(g7, 100.0), f"got {up1!r}")
+    check("auto_zero_inputs +1.5 in offset is steeper", abs(up2 - want_up) < 1e-9, f"got {up2!r}")
+    # A raised muzzle moves the bore and the line of sight together: same angle.
+    raised = calculate_zero_angle(dict(g7, muzzle_height_inches=40.0), 100.0)
+    check("muzzle height does not change the line-of-sight zero",
+          abs(raised - 1.13677978515625e-3) < 1e-6, f"got {raised!r}")
+
+
 def main():
     tests = [
+        test_zero_target_height_is_offset_from_line_of_sight,
         test_atmospheric_conditions_records_presence,
         test_typed_sea_level_pressure_at_altitude_flies_as_typed,
         test_typed_standard_temperature_at_altitude_flies_as_typed,
