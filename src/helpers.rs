@@ -57,8 +57,9 @@ pub fn interpolated_bc(mach: f64, segments: Vec<(f64, f64)>) -> PyResult<f64> {
 
 /// Standard/overridden atmosphere -> (air_density_kg_m3, speed_of_sound_mps).
 /// `temp_override_c` / `press_override_hpa` = None means derive from altitude.
+/// `humidity_percent` defaults to 50, as the engine's flights and the CLI's `--humidity`.
 #[pyfunction]
-#[pyo3(signature = (altitude_m, temp_override_c=None, press_override_hpa=None, humidity_percent=0.0))]
+#[pyo3(signature = (altitude_m, temp_override_c=None, press_override_hpa=None, humidity_percent=50.0))]
 pub fn calculate_atmosphere(
     altitude_m: f64,
     temp_override_c: Option<f64>,
@@ -90,11 +91,11 @@ pub fn calculate_air_density_cipm(
 /// Local atmosphere at `altitude_m`. `atmos_params` is either a 2-vector of
 /// already-resolved (density, sound) or a 4-vector
 /// (base_altitude_m, base_temp_c, base_pressure_hpa, base_density_ratio).
-/// `humidity_percent` (default 0.0 = dry, the pre-0.50.0 behaviour) is the humidity of the
+/// `humidity_percent` (default 50, as the engine's flights and the CLI's `--humidity`) is the humidity of the
 /// 4-vector's station; an out-of-band humidity or impossible air raises ValueError with the
 /// engine's message.
 #[pyfunction]
-#[pyo3(signature = (altitude_m, atmos_params, humidity_percent=0.0))]
+#[pyo3(signature = (altitude_m, atmos_params, humidity_percent=50.0))]
 pub fn get_local_atmosphere<'py>(
     _py: Python<'py>,
     altitude_m: f64,

@@ -2,6 +2,71 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
+## Updating from 0.51.1
+
+A value you leave out now gives the CLI's answer for the same load wherever the two differed.
+The examples fly a 175 gr, 0.308 in bullet (BC 0.262) at 2650 fps and give only those four
+numbers; everything else is left out. "Bore y" is the height in inches relative to the muzzle.
+Calls that pass the input explicitly do not change.
+
+**What moves.**
+- **Drag model: G1.** `BallisticInputs(...)` and `BallisticInputs.from_dict(...)` flew G7 when
+  you left `drag_model` out; they now fly G1, as the CLI's `--drag-model`. Level-bore bore y at
+  300 / 600 / 900 yd was -25.6086 / -119.8705 / -323.1793 and is now -29.9065 / -173.3692 /
+  -568.9927. A G7 BC needs `drag_model="G7"` (or `inputs.drag_model = DragModel.g7()`).
+- **Sight height: 2 in.** `sight_height_inches` left out is 2.0, as the CLI's `zero` and
+  `trajectory --auto-zero`; it was 1.5. The 100 yd zero (G1, `calculate_zero_angle` and
+  `auto_zero_inputs`) was 1.168823 mrad and is 1.309204 mrad, the CLI's `ballistics zero`.
+- **Integrator: adaptive RK45 in the dict path.** `from_dict` and the dict functions that fly the
+  full solver (`calculate_zero_angle`, `auto_zero_inputs`, `run_monte_carlo`, and
+  `monte_carlo_parallel` with `use_full_solver=True`) integrated with fixed-step RK4 unless the
+  dict said `use_adaptive_rk45`; they now use RK45 as the CLI and `BallisticInputs(...)`
+  already did. G1
+  bore y at 100 / 300 / 600 / 900 yd moves from -2.7089 / -29.9064 / -173.3650 / -568.9890 to
+  -2.7102 / -29.9065 / -173.3692 / -568.9927, and the 100 yd zero (2 in sight height) from
+  1.307678 to 1.309204 mrad. `use_rk4=False` without `use_adaptive_rk45` still flies Euler.
+- **Twist and bullet length: the CLI's estimates.** Left out, `twist_rate_inches` and
+  `bullet_length_inches` are the engine's Miller-inverse twist and mass-based length for the
+  bullet (1:11.223 in and 1.2221 in for this one) instead of 11.25 and 1.2. They matter only
+  where the twist is used: with `use_enhanced_spin_drift` G7 windage at 300 / 900 yd moves from
+  0.6907 / 8.0605 in to 0.6704 / 7.8218 in. The estimate is made when the object is built and
+  does not follow later changes to the weight, diameter or velocity.
+- **Max range: 1000 yd.** A `TrajectorySolver` stopped at the engine's 1000 m (1093.61 yd) when
+  you did not call `set_max_range`; it now stops at 1000 yd, as the CLI's `--max-range`. For
+  the G1 load the last point goes from 1093.61 yd (time of flight 2.7068 s, impact velocity
+  793.15 fps) to 1000.00 yd (2.3602 s, 833.06 fps). `set_max_range` still overrides it.
+- **Powder model: 1 fps per degF from 70 degF.** With `use_powder_sensitivity` set in a dict
+  and `powder_temp_sensitivity` / `powder_temp` left out, the slope is 0.54864 m/s per degC
+  (1 fps per degF) and the reference 21.1111 degC (70 degF), as the CLI's
+  `--use-powder-sensitivity`. They were 0 and 70 degC, so switching the model on did nothing:
+  with 35 degC (95 degF) air and the G1 load, bore y at 300 / 600 yd stayed -29.3532 /
+  -165.2015 and is now -28.7663 / -161.7762. Those two dict keys are degC and m/s per degC.
+- **Atmosphere helpers: 50 percent humidity.** `calculate_atmosphere(altitude_m, ...)` and
+  `get_local_atmosphere(altitude_m, ...)` took dry air (0 percent) when `humidity_percent` was
+  left out; they now take 50, as the engine's flights and the CLI's `--humidity`. At sea level
+  the air density goes from 1.225521 to 1.221631 kg/m3 and the speed of sound from 340.294 to
+  340.748 m/s. Pass `humidity_percent=0.0` for the old answer.
+- **Dict `use_form_factor` is false** (it was true), and **`tipoff_decay_distance` is 50**
+  (it was 20). Neither moved a result in a run: with a bullet name set, flights with the form factor on and
+  off were identical, and a tip-off yaw of 0.02 flew the same path at decay distances of 20 and
+  50. Both are now the engine's and the CLI's values.
+
+**What is new.** Nothing new in the API. The defaults of every input are listed under
+"Defaults, and how they compare with the CLI" below.
+
+**Kept as this binding's own, and now documented.** The bore height (`muzzle_height_inches` 0,
+the CLI's 60 in) and the ground (the CLI stops a flight at the ground, this does not): they move
+the 900 yd drop by 0.084 in (a 60 in bore reproduces the CLI to 4 decimals), and a level bore
+shot from 60 in ends at 400.88 yd in the CLI. The Monte Carlo spreads
+(`run_monte_carlo`'s `params`), the bullet and velocity the CLI requires (`bc` 0.5,
+168 gr, 2650 fps, 0.308 in, `zero_distance_yards` 100) and the unit conventions stay.
+
+**Newly erroring calls.** None. A sweep of 500 loads (velocity 0 to 4500 fps, mass 0 to 750 gr,
+diameter 0 to 1 in, BC 0 to 1.2) through `TrajectorySolver` from the class and the dict,
+`calculate_zero_angle`, `auto_zero_inputs`, spin drift and the powder model, six calls each,
+raised exactly where 0.51.1 raised and nowhere else. `BallisticInputs(...)` now also accepts
+`None` for `bullet_length_inches` and `twist_rate_inches`.
+
 ## Updating from 0.51.0
 
 **What moves.** `calculate_zero_angle(...)` and `auto_zero_inputs(...)` took `target_height_inches`
@@ -108,6 +173,38 @@ for point in result.points[::20]:
 horizontal at `muzzle_height_inches + sight_height_inches`. `drop_inches` is the distance below the line of sight, so
 a bullet zeroed at 100 yards reads 0.00 there.
 
+## Defaults, and how they compare with the CLI
+
+An input you leave out takes the CLI's value (`ballistics trajectory` / `zero`) wherever the CLI
+has one. The inputs the CLI requires, and the few this binding keeps its own value for, are
+marked.
+
+| Input | Default here | CLI |
+|---|---|---|
+| Drag model (`BallisticInputs`, dict `drag_model`) | G1 | G1 |
+| Sight height (`BallisticInputs`, dict) | 2.0 in | 2 in |
+| Twist, bullet length (`BallisticInputs` `None`, dict key left out) | the engine's estimates for the bullet | the same estimates |
+| Integrator (`use_rk4`, `use_adaptive_rk45`; dict and class) | RK4 on, adaptive RK45 on | the same |
+| Form factor (dict `use_form_factor`) | off (no solver reads it) | off |
+| `TrajectorySolver` max range | 1000 yd | `--max-range` 1000 yd |
+| Time step | 0.001 s (RK4/Euler only) | 0.001 s |
+| Muzzle angle (`muzzle_angle_degrees`), `auto_zero` | 0, off: the stated angle is flown | `--angle` 0, no `--auto-zero` |
+| Wind | 0 mph, direction 0 (a headwind) | 0 mph, direction 0 |
+| Atmosphere (`AtmosphericConditions`; dict keys left out) | ICAO standard at the altitude; humidity 50 %; altitude 0 | the same |
+| Humidity of `calculate_atmosphere`, `get_local_atmosphere` | 50 % | `--humidity` 50 |
+| Wind shear (dict `enable_wind_shear` alone) | `power_law` | `power_law` |
+| Powder model (dict `use_powder_sensitivity` alone) | 0.54864 m/s per degC from 21.1111 degC (1 fps per degF from 70 degF) | 1 fps per degF from 70 degF |
+| Zero functions' `target_height_inches` | 0, an offset from the line of sight | `--target-height` 0 on the line of sight |
+| Bullet and velocity: `bc` 0.5, 168 gr, 2650 fps, 0.308 in, `zero_distance_yards` 100 | binding's own | required |
+| Bore height (`muzzle_height_inches`) and ground (`ground_threshold`) | 0 in, 100 m below the muzzle | 60 in bore, flight ends at the ground |
+| `run_monte_carlo` `params` | 1000 runs; velocity 1.0 m/s, angle 0.001 rad, BC 0.01, wind 1.0 m/s, azimuth 0.001 rad, wind direction 0.001 rad | `monte-carlo`: 1000; 1 fps, 0.1 deg, 0.01, 1 mph, no azimuth flag, 0 deg |
+
+`BallisticInputs.from_dict` and every dict-taking function read the same keys with the same
+defaults. In a dict, `temperature` (degC), `pressure` (hPa) and `humidity` (percent) left out
+fly the ICAO standard atmosphere, and `TrajectorySolver` takes its air from its own
+`AtmosphericConditions` argument, not from those keys; the powder model, though, reads the dict's
+`temperature` as the air temperature.
+
 ## Units
 
 The Python API uses **imperial units** for convenience:
@@ -128,15 +225,15 @@ All conversions to metric (used internally by the Rust engine) are handled autom
 Main input parameters for trajectory calculation.
 
 **Parameters:**
-- `bc` (float): Ballistic coefficient
-- `bullet_weight_grains` (float): Bullet mass in grains
-- `muzzle_velocity_fps` (float): Muzzle velocity in fps
-- `bullet_diameter_inches` (float): Bullet diameter in inches
-- `bullet_length_inches` (float): Bullet length in inches
-- `sight_height_inches` (float): Sight height above bore in inches
-- `zero_distance_yards` (float): Zero distance in yards
-- `shooting_angle_degrees` (float): Uphill/downhill angle in degrees
-- `twist_rate_inches` (float): Barrel twist rate (inches per turn)
+- `bc` (float): Ballistic coefficient (default 0.5)
+- `bullet_weight_grains` (float): Bullet mass in grains (default 168)
+- `muzzle_velocity_fps` (float): Muzzle velocity in fps (default 2650)
+- `bullet_diameter_inches` (float): Bullet diameter in inches (default 0.308)
+- `bullet_length_inches` (float or None): Bullet length in inches (default None: the engine's mass-based estimate, as the CLI)
+- `sight_height_inches` (float): Sight height above bore in inches (default 2.0, as the CLI)
+- `zero_distance_yards` (float): Zero distance in yards (default 100)
+- `shooting_angle_degrees` (float): Uphill/downhill angle in degrees (default 0)
+- `twist_rate_inches` (float or None): Barrel twist rate (inches per turn; default None: the engine's Miller-inverse twist for this bullet and velocity, as the CLI)
 - `is_right_twist` (bool): True for right-hand twist (default: True)
 - `muzzle_angle_degrees` (float): Barrel elevation above the bore-horizontal in degrees (default: 0, a level bore). Also a read/write property. `TrajectorySolver` flies it as given.
 
@@ -251,6 +348,8 @@ Drag model selection.
 **Static methods:**
 - `DragModel.g1()`: G1 drag model (flat base)
 - `DragModel.g7()`: G7 drag model (boat tail)
+
+A `BallisticInputs` has the G1 drag model until you set `drag_model` (the CLI's `--drag-model` default).
 - `DragModel.g8()`: G8 drag model (boat tail with meplat)
 
 ### `bridge_call(request_json: str) -> str`

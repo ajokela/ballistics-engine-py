@@ -237,10 +237,8 @@ fn solve_via_full_solver(
 /// `hit_probability` output (see below).
 ///
 /// PERF NOTE: measured at ~6.5-7.2x the fast path's wall time for 1000 samples (perf_mba1295_
-/// phase3.py; both still comfortably under the 20s absolute gate -- e.g. 0.29s vs 0.04s). This
-/// exceeds the Phase 3 perf gate's 3x-relative threshold, so the default here is `false`
-/// (opt in explicitly) rather than the originally-planned `true`; see
-/// perf_mba1295_phase3.py and the Phase 3 report for the numbers.
+/// phase3.py; both still comfortably under the 20s absolute gate -- e.g. 0.29s vs 0.04s). The
+/// default is `use_full_solver=True`; pass `False` for the fast kernel.
 ///
 /// Station air (engine 0.49.0): the base dict's `temperature` / `pressure` is a reading when
 /// its key is present and not `None`, or when it is one of `param_names`, unless the dict's
@@ -441,6 +439,14 @@ pub fn monte_carlo_parallel<'py>(
 /// `base_wind_direction` (currently unused by the wrapped engine function — accepted for
 /// forward compatibility), plus `wind_direction_std_dev` (radians; a separate argument on
 /// the wrapped engine function, not a `MonteCarloParams` field).
+///
+/// Defaults of `params`, this binding's own (the CLI's `monte-carlo` has its own, in imperial
+/// units; neither is changed by the CLI-defaults rule, since they are spreads, not inputs of the
+/// flight): `num_simulations` 1000 (CLI 1000), `velocity_std_dev` 1.0 m/s (CLI 1 fps),
+/// `angle_std_dev` 0.001 rad = 0.0573 deg (CLI 0.1 deg), `bc_std_dev` 0.01 (CLI 0.01),
+/// `wind_speed_std_dev` 1.0 m/s (CLI 1 mph), `azimuth_std_dev` 0.001 rad (CLI has no flag),
+/// `wind_direction_std_dev` 0.001 rad (CLI 0.0 deg), `base_wind_speed` and
+/// `base_wind_direction` 0. `hit_radius_m` defaults to the engine's 0.3 m (CLI 0.3 m).
 ///
 /// `wind`/`atmo` override the inputs dict's own `wind_speed`/`wind_angle` and
 /// `temperature`/`pressure`/`humidity`/`altitude` (the engine function derives its

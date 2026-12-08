@@ -20,7 +20,9 @@ from ballistics_engine import (
     TrajectorySolver,
     WindConditions,
     auto_zero_inputs,
+    calculate_atmosphere,
     calculate_zero_angle,
+    get_local_atmosphere,
     run_monte_carlo,
 )
 
@@ -292,24 +294,22 @@ def test_auto_zero_then_solve_lands_near_sight_line():
     )
 
 
-def test_from_dict_missing_sight_height_defaults_to_1_5_inches():
-    """MBA-1295 review lock: the legacy from_dict documented a 1.5-inch default for
-    sight_height_inches; the shared parser must preserve it (0.0381 m internally)."""
-    print("test_from_dict_missing_sight_height_defaults_to_1_5_inches")
+def test_from_dict_missing_sight_height_defaults_to_2_inches():
+    """A sight height left out is the CLI's 2 in (`ballistics zero` / `trajectory --auto-zero`
+    without --sight-height), 0.0508 m internally; it was 1.5 in."""
+    print("test_from_dict_missing_sight_height_defaults_to_2_inches")
     d = dict(BASE_DICT)
     d.pop("sight_height_inches", None)
     inputs = BallisticInputs.from_dict(d)
-    # The getter divides the internal SI meters by 0.0254, so 1.5 here implies the
-    # engine-side field carries exactly 1.5 * 0.0254 = 0.0381 m.
     check(
-        "from_dict without sight_height_inches defaults to 1.5 in (0.0381 m)",
-        abs(inputs.sight_height_inches - 1.5) < 1e-12,
+        "from_dict without sight_height_inches defaults to 2 in (0.0508 m)",
+        abs(inputs.sight_height_inches - 2.0) < 1e-12,
         f"got {inputs.sight_height_inches}",
     )
     empty = BallisticInputs.from_dict({})
     check(
-        "empty-dict sight_height_inches also defaults to 1.5",
-        abs(empty.sight_height_inches - 1.5) < 1e-12,
+        "empty-dict sight_height_inches also defaults to 2",
+        abs(empty.sight_height_inches - 2.0) < 1e-12,
         f"got {empty.sight_height_inches}",
     )
 
@@ -358,7 +358,7 @@ def test_monte_carlo_parallel_drop_is_bore_relative():
     drop_zeroed = mean_drop(zeroed_dict)
 
     absent_dict = dict(flask_dict)
-    del absent_dict["sight_height"]  # parser default (1.5) must ALSO be zeroed at MC boundary
+    del absent_dict["sight_height"]  # parser default (2) must ALSO be zeroed at MC boundary
     drop_absent = mean_drop(absent_dict)
 
     check(
@@ -662,7 +662,7 @@ def test_engine_0_50_humidity_units_and_derivatives_height_reference():
         check("fast_integrate refuses humidity 150 with the engine's message",
               "humidity" in str(e).lower(), str(e))
 
-    # get_local_atmosphere: dry by default (unchanged), humidity optional.
+    # get_local_atmosphere: humidity optional (50 by default, as the CLI's --humidity).
     p4 = np.array([0.0, 30.0, 1013.25, 1.0])
     rho_dry, c_dry = get_local_atmosphere(0.0, p4)
     rho_wet, c_wet = get_local_atmosphere(0.0, p4, 100.0)
@@ -805,6 +805,112 @@ def test_trajectory_solver_auto_zero_and_drop_inches():
           abs(_drop_at(pts, 100.0)) < 0.02, f"{_drop_at(pts, 100.0)}")
 
 
+def _y_at(points, x_yd, key="y"):
+    """`key` (yards) at downrange x_yd, in inches, linearly interpolated."""
+    for i in range(1, len(points)):
+        if points[i].x >= x_yd:
+            p, q = points[i - 1], points[i]
+            f = (x_yd - p.x) / (q.x - p.x)
+            return (getattr(p, key) + f * (getattr(q, key) - getattr(p, key))) * 36.0
+    raise AssertionError(f"never reached {x_yd} yd")
+
+
+def test_defaults_are_the_clis():
+    """An input left out gives the CLI's answer. The numbers are the CLI's own, `ballistics
+    trajectory -v 2650 -b 0.262 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact
+    -o json` (CLI built from engine 0.52.0 work 5e80c41, run with an empty HOME; the 0.51.0 CLI
+    gives the same), bullet height relative to the bore in inches, and `ballistics zero ...
+    --target-distance 100`. The CLI's bore is 60 in up and the engine flies denser air lower,
+    so the Python load sets muzzle_height_inches=60 to compare like with like: that is the one
+    default this binding keeps (0), and it moves the 900 yd drop by 0.084 in. Agreement is
+    1e-3 in (the CLI prints 4 places) and 1e-9 mrad for the zero."""
+    print("test_defaults_are_the_clis")
+    load = {
+        "bc": 0.262,
+        "bullet_weight_grains": 175.0,
+        "muzzle_velocity_fps": 2650.0,
+        "bullet_diameter_inches": 0.308,
+    }
+    cli_y = [-2.7102, -29.905, -173.3483, -568.9083]  # at 100 / 300 / 600 / 900 yd, G1, level bore
+
+    # Class API, nothing but the load: G1, adaptive RK45, 1000 yd.
+    bi = BallisticInputs(**load)
+    bi.muzzle_height_inches = 60.0
+    r = TrajectorySolver(bi).solve()
+    got = [_y_at(r.points, x) - 60.0 for x in (100.0, 300.0, 600.0, 900.0)]
+    check("class default flight is the CLI's (G1, RK45)",
+          all(abs(g - w) < 1e-3 for g, w in zip(got, cli_y)), f"{got} vs CLI {cli_y}")
+    check("a TrajectorySolver stops at the CLI's 1000 yd max range",
+          abs(r.points[-1].x - 1000.0) < 1e-6, f"last point {r.points[-1].x} yd")
+    check("max_range_yards is 1000", abs(r.max_range_yards - 1000.0) < 1e-6, f"{r.max_range_yards}")
+    check("the default drag model is G1", str(bi.drag_model) == "G1", f"{bi.drag_model}")
+    check("the default sight height is the CLI's 2 in", abs(bi.sight_height_inches - 2.0) < 1e-12,
+          f"{bi.sight_height_inches}")
+    check("the default integrator is adaptive RK45", bi.use_rk4 and bi.use_adaptive_rk45)
+
+    # Dict path, same load: the same flight.
+    dd = dict(load, muzzle_height_inches=60.0)
+    bd = BallisticInputs.from_dict(dd)
+    rd = TrajectorySolver(bd).solve()
+    got = [_y_at(rd.points, x) - 60.0 for x in (100.0, 300.0, 600.0, 900.0)]
+    check("dict default flight is the CLI's (G1, RK45)",
+          all(abs(g - w) < 1e-3 for g, w in zip(got, cli_y)), f"{got} vs CLI {cli_y}")
+    check("the dict's default drag model is G1", str(bd.drag_model) == "G1", f"{bd.drag_model}")
+    check("the dict's default sight height is 2 in", abs(bd.sight_height_inches - 2.0) < 1e-12)
+    check("the dict's default integrator is adaptive RK45", bd.use_adaptive_rk45 and bd.use_rk4)
+    off = BallisticInputs.from_dict(dict(load, use_rk4=False))
+    check("use_rk4=False without use_adaptive_rk45 stays the Euler flight",
+          (not off.use_rk4) and (not off.use_adaptive_rk45))
+
+    # The zero, class dict and function: CLI `zero` (G1, 2 in sight height) is 1.3092041015625002 mrad.
+    want = 1.3092041015625002e-3
+    check("calculate_zero_angle with nothing but the load is the CLI's zero",
+          abs(calculate_zero_angle(dict(load), 100.0) - want) < 1e-9)
+    check("auto_zero_inputs with nothing but the load is the CLI's zero",
+          abs(auto_zero_inputs(dict(load), 100.0) - want) < 1e-9)
+    z = TrajectorySolver(BallisticInputs(**load), auto_zero=True)
+    check("a class-API auto_zero with nothing but the load zeroes on the line of sight at 2 in",
+          abs(_drop_at(z.solve().points, 100.0)) < 0.01)
+
+    # Twist and length left out: the engine's Miller-inverse twist and mass-based length, so
+    # the spin drift is the CLI's `--enable-spin-drift` one (0.8241 in at 300 yd, 14.3408 at 900).
+    sp = TrajectorySolver(BallisticInputs.from_dict(dict(dd, use_enhanced_spin_drift=True))).solve()
+    got = [_y_at(sp.points, x, "z") for x in (300.0, 900.0)]
+    check("spin drift with the twist and length left out is the CLI's",
+          abs(got[0] - 0.8241) < 1e-3 and abs(got[1] - 14.3408) < 1e-3, f"{got} vs CLI [0.8241, 14.3408]")
+    check("the class API estimates the same twist and length as the dict",
+          abs(bi.twist_rate_inches - bd.twist_rate_inches) < 1e-12
+          and abs(bi.bullet_length_inches - bd.bullet_length_inches) < 1e-12,
+          f"{bi.twist_rate_inches} {bd.twist_rate_inches} {bi.bullet_length_inches} {bd.bullet_length_inches}")
+    check("the estimated twist is not the old 11.25 and the length not the old 1.2",
+          abs(bd.twist_rate_inches - 11.25) > 0.01 and abs(bd.bullet_length_inches - 1.2) > 0.01,
+          f"{bd.twist_rate_inches} {bd.bullet_length_inches}")
+    given = BallisticInputs(twist_rate_inches=9.0, bullet_length_inches=1.3, **load)
+    check("a twist and length that are given are kept",
+          abs(given.twist_rate_inches - 9.0) < 1e-12 and abs(given.bullet_length_inches - 1.3) < 1e-12)
+
+    # Powder model switched on alone: 1 fps per degF from 70 degF, as `--use-powder-sensitivity`.
+    # CLI at 95 degF: bullet height relative to the bore 300 / 600 yd.
+    cli_pw = [-28.7651, -161.7597]
+    pd = dict(dd, use_powder_sensitivity=True, temperature=35.0)  # the dict reads degC
+    rp = TrajectorySolver(BallisticInputs.from_dict(pd),
+                          atmosphere=AtmosphericConditions(temperature_f=95.0)).solve()
+    got = [_y_at(rp.points, x) - 60.0 for x in (300.0, 600.0)]
+    check("the powder model switched on alone is the CLI's 1 fps/degF from 70 degF",
+          all(abs(g - w) < 1e-3 for g, w in zip(got, cli_pw)), f"{got} vs CLI {cli_pw}")
+
+    # The atmosphere helpers fly the engine's 50 percent humidity unless told otherwise.
+    check("calculate_atmosphere defaults to 50 percent humidity",
+          calculate_atmosphere(0.0) == calculate_atmosphere(0.0, None, None, 50.0)
+          and calculate_atmosphere(0.0) != calculate_atmosphere(0.0, None, None, 0.0))
+    import numpy as np
+
+    p4 = np.array([0.0, 15.0, 1013.25, 1.0])
+    check("get_local_atmosphere defaults to 50 percent humidity",
+          get_local_atmosphere(0.0, p4) == get_local_atmosphere(0.0, p4, 50.0)
+          and get_local_atmosphere(0.0, p4) != get_local_atmosphere(0.0, p4, 0.0))
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -817,7 +923,7 @@ def main():
         test_four_tuple_wind_segment_parses,
         test_atmo_segments_accepted,
         test_auto_zero_then_solve_lands_near_sight_line,
-        test_from_dict_missing_sight_height_defaults_to_1_5_inches,
+        test_from_dict_missing_sight_height_defaults_to_2_inches,
         test_monte_carlo_parallel_drop_is_bore_relative,
         test_run_monte_carlo_hit_probability,
         test_monte_carlo_parallel_full_vs_fast_agreement,
@@ -825,6 +931,7 @@ def main():
         test_wind_shear_model_default_follows_the_flag,
         test_engine_0_50_humidity_units_and_derivatives_height_reference,
         test_trajectory_solver_auto_zero_and_drop_inches,
+        test_defaults_are_the_clis,
     ]
     for t in tests:
         try:

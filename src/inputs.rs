@@ -75,6 +75,32 @@ fn parse_drag_model(s: &str) -> PyResult<DragModel> {
     })
 }
 
+/// The bullet length (inches) the CLI flies when `--bullet-length` is left out: the engine's
+/// mass-based estimate, `stability::estimate_bullet_length_m`. Inputs in the dict's own units
+/// (diameter in inches, mass in grains).
+pub(crate) fn estimated_bullet_length_in(diameter_in: f64, mass_gr: f64) -> f64 {
+    let est_m = ::ballistics_engine::stability::estimate_bullet_length_m(
+        diameter_in * INCHES_TO_METERS,
+        mass_gr * GRAINS_TO_KG,
+    );
+    if est_m > 0.0 {
+        est_m / INCHES_TO_METERS
+    } else {
+        diameter_in * 3.5
+    }
+}
+
+/// The twist (inches per turn) the CLI flies when `--twist-rate` is left out: the engine's
+/// Miller-inverse `stability::default_twist_inches` for this diameter, mass and muzzle
+/// velocity (inches, grains, fps in; inches per turn out).
+pub(crate) fn estimated_twist_in(diameter_in: f64, mass_gr: f64, velocity_fps: f64) -> f64 {
+    ::ballistics_engine::stability::default_twist_inches(
+        diameter_in * INCHES_TO_METERS,
+        mass_gr * GRAINS_TO_KG,
+        velocity_fps * FPS_TO_MPS,
+    )
+}
+
 /// Mirror of ballistics_rust::geometry_mass_to_si: convert the imperial
 /// geometry/mass the Python layer supplies (grains/inches) to the SI the engine
 /// reads (kg/meters) and populate the imperial mirror fields. Call exactly once
@@ -239,7 +265,8 @@ fn resolve_bc_type(d: &Bound<'_, PyDict>) -> PyResult<(DragModel, String)> {
             return Ok((dm, s));
         }
     }
-    Ok((DragModel::G7, "G7".to_string()))
+    // The CLI's `--drag-model` default.
+    Ok((DragModel::G1, "G1".to_string()))
 }
 
 /// Resolve a custom drag table. Two dict shapes are accepted, checked in order:
@@ -414,6 +441,8 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
     let (bc_type_enum, bc_type_str) = resolve_bc_type(d)?;
     let bullet_mass = f64_field(d, "bullet_mass", Some("bullet_weight_grains"), 168.0)?;
     let altitude = f64_field(d, "altitude", None, 0.0)?;
+    let muzzle_velocity = f64_field(d, "muzzle_velocity", Some("muzzle_velocity_fps"), 2650.0)?;
+    let bullet_diameter = f64_field(d, "bullet_diameter", Some("bullet_diameter_inches"), 0.308)?;
 
     let latitude: Option<f64> = match d.get_item("latitude")? {
         Some(v) if !v.is_none() => Some(v.extract()?),
@@ -450,6 +479,7 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
     let custom_drag_table = resolve_custom_drag_table(d)?;
     let is_twist_right = bool_field(d, "is_twist_right", Some("is_right_twist"), true)?;
     let shooting_angle = resolve_shooting_angle(d)?;
+    let use_rk4: bool = opt!("use_rk4", true);
     let enable_wind_shear: bool = opt!("enable_wind_shear", false);
     let wind_shear_model = resolve_wind_shear_model(d, enable_wind_shear)?;
 
@@ -457,11 +487,23 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         bc_value,
         bc_type: bc_type_enum,
         bullet_mass,
-        muzzle_velocity: f64_field(d, "muzzle_velocity", Some("muzzle_velocity_fps"), 2650.0)?,
+        muzzle_velocity,
         altitude,
-        twist_rate: f64_field(d, "twist_rate", Some("twist_rate_inches"), 11.25)?,
-        bullet_length: f64_field(d, "bullet_length", Some("bullet_length_inches"), 1.2)?,
-        bullet_diameter: f64_field(d, "bullet_diameter", Some("bullet_diameter_inches"), 0.308)?,
+        // Left out, the twist and length are the CLI's: the engine's Miller-inverse twist and
+        // mass-based length estimate for this bullet and velocity.
+        twist_rate: f64_field(
+            d,
+            "twist_rate",
+            Some("twist_rate_inches"),
+            estimated_twist_in(bullet_diameter, bullet_mass, muzzle_velocity),
+        )?,
+        bullet_length: f64_field(
+            d,
+            "bullet_length",
+            Some("bullet_length_inches"),
+            estimated_bullet_length_in(bullet_diameter, bullet_mass),
+        )?,
+        bullet_diameter,
         target_distance: f64_field(d, "target_distance", Some("zero_distance_yards"), 100.0)?,
         muzzle_angle: opt!("muzzle_angle", 0.0),
         wind_speed: opt!("wind_speed", 0.0),
@@ -483,10 +525,13 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         // Eotvos vertical term + lateral azimuth on the fast/MC path.
         shot_azimuth: opt!("shot_direction", 0.0_f64).to_radians(),
         use_powder_sensitivity: opt!("use_powder_sensitivity", false),
-        powder_temp_sensitivity: opt!("powder_temp_sensitivity", 0.0),
-        powder_temp: opt!("powder_temp", 70.0),
+        // With `use_powder_sensitivity` on and these left out, the CLI's: 1 fps per degF
+        // (0.54864 m/s per degC), stated velocity measured at 70 degF (21.1111 degC).
+        // `powder_temp_sensitivity` is m/s per degC and `powder_temp` degC, as the engine reads them.
+        powder_temp_sensitivity: opt!("powder_temp_sensitivity", 0.54864),
+        powder_temp: opt!("powder_temp", (70.0 - 32.0) * 5.0 / 9.0),
         tipoff_yaw: opt!("tipoff_yaw", 0.0),
-        tipoff_decay_distance: opt!("tipoff_decay_distance", 20.0),
+        tipoff_decay_distance: opt!("tipoff_decay_distance", 50.0),
         ground_threshold: opt!("ground_threshold", -100.0),
         bc_segments,
         caliber_inches: opt!("caliber_inches", 0.0),
@@ -499,7 +544,7 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         // an explicit request if the caller sets it, otherwise derive from
         // enable_advanced_effects.
         use_enhanced_spin_drift: opt!("use_enhanced_spin_drift", enable_advanced_effects),
-        use_form_factor: opt!("use_form_factor", true),
+        use_form_factor: opt!("use_form_factor", false),
         manufacturer: opt_string(d, "manufacturer")?,
         bullet_model: opt_string(d, "bullet_model")?,
         enable_wind_shear,
@@ -513,17 +558,19 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         enable_aerodynamic_jump: opt!("enable_aerodynamic_jump", false),
         // MBA-1295: previously hardcoded true/false regardless of dict content; now
         // dict-overridable (same defaults, so absent-key callers are unaffected).
-        use_rk4: opt!("use_rk4", true),
-        use_adaptive_rk45: opt!("use_adaptive_rk45", false),
+        // The CLI integrates with adaptive RK45. Adaptive needs RK4 on, so with RK4 switched
+        // off and nothing said about adaptive, the flight is the Euler one `use_rk4=False` asks for.
+        use_rk4,
+        use_adaptive_rk45: opt!("use_adaptive_rk45", use_rk4),
         // MBA-1295: previously hardcoded false/10.0 regardless of dict content.
         enable_trajectory_sampling: opt!("enable_trajectory_sampling", false),
         sample_interval: f64_field(d, "sample_interval", Some("sample_interval_m"), 10.0)?,
         // MBA-1295: previously hardcoded 0.0 regardless of dict content, so sight/muzzle/
         // target heights were silently unsettable on the fast path. sight_height keeps the
-        // legacy PyBallisticInputs missing-key default of 1.5 INCHES (review fix — the
-        // Phase 1 first cut regressed it to 0.0); monte_carlo_parallel re-zeroes all three
+        // CLI's 2 INCHES (`ballistics zero` / `trajectory --auto-zero` with `--sight-height` left out;
+        // it was 1.5); monte_carlo_parallel re-zeroes all three
         // datum fields at its own boundary to stay bore-relative (see mc_inputs_to_si).
-        sight_height: f64_field(d, "sight_height", Some("sight_height_inches"), 1.5)?,
+        sight_height: f64_field(d, "sight_height", Some("sight_height_inches"), 2.0)?,
         muzzle_height: f64_field(d, "muzzle_height", Some("muzzle_height_inches"), 0.0)?,
         target_height: f64_field(d, "target_height", Some("target_height_inches"), 0.0)?,
         // MBA-1295: rifle cant, degrees pre-SI (converted to radians by `full_to_si`); no

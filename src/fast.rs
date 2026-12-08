@@ -249,6 +249,10 @@ pub fn derivatives<'py>(
 /// dict — and is converted to SI in place. Raises on non-convergence (engine >=0.17.0
 /// returns Err where it previously returned a best-effort angle).
 ///
+/// Keys left out of `inputs` take the CLI's defaults, as `BallisticInputs.from_dict`: G1 drag,
+/// 2 in sight height, adaptive RK45 (see the README's "Defaults" table). `wind_speed_mph` 0,
+/// `wind_direction_deg` 0 (a headwind), `humidity_pct` 50 and `altitude_ft` 0 are the CLI's too.
+///
 /// `target_height_inches` is an OFFSET from the line of sight, positive up. 0 (the default)
 /// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
 /// sight height below it.

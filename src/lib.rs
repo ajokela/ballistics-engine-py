@@ -338,6 +338,15 @@ impl PyTrajectoryResult {
 /// (`bc`, `bullet_weight_grains`, `muzzle_velocity_fps`, ...) are computed properties over
 /// `inner`, so `inputs.bc = 0.6` and `BallisticInputs.from_dict({"bc": 0.6, ...})` write
 /// the same field and can never desync.
+///
+/// Defaults of the constructor, each the CLI's (`ballistics trajectory`) where the CLI has one:
+/// G1 drag model (`drag_model`), `sight_height_inches` 2.0, adaptive RK45, no form factor, a
+/// level bore, and a `twist_rate_inches` / `bullet_length_inches` left out are the engine's
+/// Miller-inverse twist and mass-based length for this bullet and velocity (as the CLI's when
+/// `--twist-rate` / `--bullet-length` are omitted); they are worked out when the object is
+/// built and do not follow later changes to the weight, diameter or velocity. The CLI requires
+/// the bullet and velocity, so `bc` 0.5, `bullet_weight_grains` 168, `muzzle_velocity_fps`
+/// 2650, `bullet_diameter_inches` 0.308 and `zero_distance_yards` 100 are this binding's own.
 #[pyclass(name = "BallisticInputs")]
 #[derive(Clone)]
 pub struct PyBallisticInputs {
@@ -352,11 +361,11 @@ impl PyBallisticInputs {
         bullet_weight_grains=168.0,
         muzzle_velocity_fps=2650.0,
         bullet_diameter_inches=0.308,
-        bullet_length_inches=1.2,
-        sight_height_inches=1.5,
+        bullet_length_inches=None,
+        sight_height_inches=2.0,
         zero_distance_yards=100.0,
         shooting_angle_degrees=0.0,
-        twist_rate_inches=11.25,
+        twist_rate_inches=None,
         is_right_twist=true,
         muzzle_angle_degrees=0.0
     ))]
@@ -365,21 +374,33 @@ impl PyBallisticInputs {
         bullet_weight_grains: f64,
         muzzle_velocity_fps: f64,
         bullet_diameter_inches: f64,
-        bullet_length_inches: f64,
+        bullet_length_inches: Option<f64>,
         sight_height_inches: f64,
         zero_distance_yards: f64,
         shooting_angle_degrees: f64,
-        twist_rate_inches: f64,
+        twist_rate_inches: Option<f64>,
         is_right_twist: bool,
         muzzle_angle_degrees: f64,
     ) -> Self {
         let mut inner = RustBallisticInputs::default();
         inner.bc_value = bc;
-        inner.bc_type = DragModel::G7; // Default to G7
-        inner.bc_type_str = Some("G7".to_string());
+        inner.bc_type = DragModel::G1; // the CLI's --drag-model default
+        inner.bc_type_str = Some("G1".to_string());
         inner.bullet_mass = bullet_weight_grains * GRAINS_TO_KG;
         inner.muzzle_velocity = muzzle_velocity_fps * FPS_TO_MPS;
         inner.bullet_diameter = bullet_diameter_inches * INCHES_TO_METERS;
+        // Left out, the length and twist are the CLI's: the engine's mass-based length estimate
+        // and Miller-inverse twist for this bullet and velocity.
+        let bullet_length_inches = bullet_length_inches.unwrap_or_else(|| {
+            crate::inputs::estimated_bullet_length_in(bullet_diameter_inches, bullet_weight_grains)
+        });
+        let twist_rate_inches = twist_rate_inches.unwrap_or_else(|| {
+            crate::inputs::estimated_twist_in(
+                bullet_diameter_inches,
+                bullet_weight_grains,
+                muzzle_velocity_fps,
+            )
+        });
         inner.bullet_length = bullet_length_inches * INCHES_TO_METERS;
         inner.sight_height = sight_height_inches * INCHES_TO_METERS;
         inner.target_distance = zero_distance_yards * YARDS_TO_METERS;
@@ -402,9 +423,13 @@ impl PyBallisticInputs {
     /// ...) PLUS new (MBA-1295) keys: `cant_angle_degrees`, `enable_trajectory_sampling`,
     /// `sample_interval_m`, `use_rk4`, `use_adaptive_rk45`, `muzzle_height_inches`,
     /// `target_height_inches`, `custom_drag_table` (list of `[mach, cd]` pairs, validated —
-    /// raises `ValueError` on a malformed table). Missing keys fall back to sensible
-    /// defaults (the original 11-key defaults for the legacy names). `drag_model` accepts a
-    /// `DragModel` or a string.
+    /// raises `ValueError` on a malformed table). Missing keys fall back to the CLI's defaults
+    /// where the CLI has one: `drag_model` G1, `sight_height_inches` 2.0, `use_adaptive_rk45`
+    /// true, `use_form_factor` false, and a `twist_rate_inches` and `bullet_length_inches` left
+    /// out are the engine's Miller-inverse twist and mass-based length for that bullet. Where
+    /// the CLI requires the value (`bc`, `bullet_weight_grains`, `muzzle_velocity_fps`,
+    /// `bullet_diameter_inches`) the dict keeps its own defaults, 0.5, 168.0, 2650.0 and 0.308.
+    /// `drag_model` accepts a `DragModel` or a string.
     ///
     /// Wind shear: `enable_wind_shear` (default false) turns on boundary-layer shear and
     /// `wind_shear_model` names the profile (`"power_law"`, `"logarithmic"` or `"none"`).
@@ -575,10 +600,9 @@ impl PyBallisticInputs {
         self.inner.use_rk4 = v;
     }
 
-    /// Use adaptive RK45 (requires `use_rk4=true`); default false on this binding's
-    /// constructor path (MBA-1295; matches the fast path's historical default — NOTE this
-    /// differs from the bare engine `BallisticInputs::default()`, which defaults both to
-    /// true).
+    /// Use adaptive RK45 (requires `use_rk4=true`); default true, as the CLI's `trajectory`
+    /// (`BallisticInputs(...)` and `from_dict` alike; `from_dict` with `use_rk4=False` and no
+    /// `use_adaptive_rk45` leaves it off, the Euler flight that asks for).
     #[getter]
     fn use_adaptive_rk45(&self) -> bool {
         self.inner.use_adaptive_rk45
@@ -701,12 +725,14 @@ impl PyTrajectorySolver {
             rust_inputs.azimuth_angle += bias;
         }
 
-        let solver = RustTrajectorySolver::new_with_station_presence(
+        let mut solver = RustTrajectorySolver::new_with_station_presence(
             rust_inputs,
             rust_wind,
             atmosphere.to_rust(),
             atmosphere.presence(),
         );
+        // The CLI's `--max-range` default: 1000 yards (the engine's own default is 1000 m).
+        solver.set_max_range(1000.0 * YARDS_TO_METERS);
 
         Ok(PyTrajectorySolver {
             solver,
@@ -722,7 +748,8 @@ impl PyTrajectorySolver {
         PyTrajectoryResult::from_rust(result, self.bullet_mass_kg, self.line_of_sight_m, py)
     }
 
-    /// Maximum solve distance, meters (MBA-1295; engine default 1000.0).
+    /// Maximum solve distance, meters (MBA-1295). A `TrajectorySolver` starts at 1000 yards
+    /// (914.4 m), as the CLI's `--max-range`; the engine's own default is 1000 m.
     fn set_max_range(&mut self, range_m: f64) {
         self.solver.set_max_range(range_m);
     }
@@ -795,6 +822,9 @@ impl PyTrajectorySolver {
 /// `wind_speed`/`wind_angle` and `temperature`/`pressure`/`humidity`/`altitude` keys (all
 /// defaulting to none/standard atmosphere if absent, matching the dict parser's own
 /// defaults). Raises `RuntimeError` on non-convergence.
+///
+/// Keys left out of `inputs` take the CLI's defaults, as `BallisticInputs.from_dict` (G1 drag,
+/// 2 in sight height, adaptive RK45; see the README's "Defaults" table).
 ///
 /// `target_height_inches` is an OFFSET from the line of sight, positive up; 0 (the default)
 /// zeroes on the line of sight, as the CLI's `ballistics zero` does. The dict's own
