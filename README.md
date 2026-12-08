@@ -2,7 +2,9 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
-## Updating from 0.51.1
+## Updating to 0.52.0
+
+This covers the move from 0.51.1 (engine 0.51.0) to 0.52.0 (engine 0.52.0): the binding's own changes first, then the engine's, under "Engine 0.52.0" below.
 
 A value you leave out now gives the CLI's answer for the same load wherever the two differed,
 and an input the binding used to accept and drop is now flown or refused. The examples fly a
@@ -129,7 +131,8 @@ what is accepted.
 - **Drag-model strings:** unknown names that flew G7 ("G3", a typo, ""), and substring forms ("G12" was G1,
   "xG7", "G7 ", "G1G7"). Message `invalid drag model 'x' [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]`.
 - **Wind shear model:** anything that is not one of the CLI's names or aliases, which used to fly the power law
-  (`bogus`, "power law", "logarithm"). `invalid value 'x' for 'wind_shear_model' [possible values: none,
+  (`bogus`, "power law", "logarithm"). The names `ekman_spiral` and `custom_layers` (and `ekman`, `custom`) still
+  parse, but engine 0.52.0 refuses to fly them (see "Engine 0.52.0"). `invalid value 'x' for 'wind_shear_model' [possible values: none,
   logarithmic, power_law, ekman_spiral, custom_layers]`.
 - **Other strings:** an unknown `shape_str` or `g_model` (was Spitzer or not-G7), an unknown stability `bullet_type`
   (was the generic bullet), an unknown or mismatched `param_names` entry in `monte_carlo_parallel` (was
@@ -145,6 +148,67 @@ diameter 0 to 1 in, BC 0 to 1.2, each with `drag_model="G7"`) through `Trajector
 dict, `calculate_zero_angle`, `auto_zero_inputs`, spin drift and the powder model, six calls each, succeeded
 and failed on exactly the cases 0.51.1 did. `BallisticInputs(...)` also accepts `None` for
 `bullet_length_inches` and `twist_rate_inches`.
+
+**Engine 0.52.0.** The engine changes a user of this binding can reach, from the engine's CHANGELOG. Numbers are
+from running the released 0.51.1 build against this one, except where the CHANGELOG's own are quoted.
+- **A wind shear model no solver applies is refused.** `ekman_spiral` and `custom_layers` (and `ekman`, `custom`)
+  were accepted and flew the wind exactly as entered, bit-identical to `none`. With `enable_wind_shear` set,
+  `TrajectorySolver.solve()` now raises `ValueError`: `wind shear model 'ekman_spiral' is not applied to a
+  trajectory: an Ekman spiral is the wind above the surface layer and needs a geostrophic wind that no input
+  supplies. The models applied are logarithmic and power_law; none applies no shear` (for `custom_layers`: `no input
+  supplies the wind layers it needs`). `bridge_call("solve")` returns the failure envelope, `error.code`
+  `command_failed` over an `invalid_value` at `$.effects.wind_shear_model`, and the `wind_shear_model_not_modeled`
+  warning is gone. `none`, `logarithmic` and `power_law` fly as before: 168 gr, G1 0.475, 2700 fps launched at 2
+  degrees in a 10 mph full-value crosswind, lateral at 1200 yd (yards, from a run): none -4.4086, power_law -4.6464,
+  logarithmic -4.6825, and ekman_spiral and custom_layers were -4.4086 (the same as none) and now raise. With shear off the name is
+  harmless. `fast_integrate` has no way to refuse and still flies the two names unsheared.
+- **Every zero leaves out the shot's Coriolis.** `calculate_zero_angle`, `auto_zero_inputs` and the bridge's `solve`
+  with `effects.coriolis` and a zero distance used to search the zero with Coriolis on; the engine now flies its
+  zero trials without Coriolis, latitude and shot bearing and the trajectory after the zero still carries them,
+  as the CLI's `trajectory --auto-zero` does. `calculate_zero_angle` for the 168 gr G1 0.475, 2700 fps load with
+  `enable_coriolis`, `latitude=45`, `shot_direction=90` (east), 2 in sight height, 100 yd zero: 1.245117 mrad before,
+  1.251221 after (the zero without Coriolis). Bridge `solve`, 0.0508 m sight height, 91.44 m zero, latitude 45
+  degrees, shot east: drop at 274.32 m and 548.64 m goes from 0.3388 / 2.3669 m to 0.3371 / 2.3636 m. The
+  CHANGELOG's .308 168 gr G1 0.475 case at 2700 ft/s zeroed at 100 yd: the zero moves from 0.0713400 to
+  0.0716897 degrees and the drops from 13.339 to 13.273 in at 300 yd and from 93.193 to 93.061 in at 600 yd, the CLI's.
+  Shot west it moves from 0.0720394 to 0.0716897 degrees; shot north or south it does not move. Requests without
+  Coriolis are unchanged. The truing forward model (`true.wind` with an Earth frame) moves by about 1e-7 mph at 1000 yd.
+- **An inclined bridge `solve` zeroes the way the CLI does.** A `solve` request with a nonzero `shot.shooting_angle_rad`, a
+  `zero_distance_m` and no `target_height_m` now zeroes the rifle level against its line of sight and flies the
+  shot inclined; it used to search the inclined shot against a level line of sight's world height, cancelling the
+  incline with no warning. From a run (G1 0.475, 168 gr, 2700 fps, 0.0508 m sight, 91.44 m zero, 600 m): `shooting_angle_rad`
+  0.3 flew drops of 85.263 m at 274.32 m and the ground at 321 m (termination `ground_threshold`), and now flies
+  0.3143 / 2.2554 m at 274.32 / 548.64 m; -0.3 went from -84.4522 / -166.9055 m to 0.3134 / 2.2461 m. The CHANGELOG's
+  G7 0.243 case moves from a muzzle angle of -0.2987 rad to the level zero, 0.0012939 rad. The new
+  `shot.zero_frame` (`"level"` or `"world"`) names the frame; `"world"` keeps the old search. A stated
+  `target_height_m`, a level shot and a supplied `muzzle_angle_rad` are unchanged.
+- **Card clicks follow the axis's unit.** `card.come_ups`, `card.range_table`, `card.wind` and `card.pdf` quantized an axis
+  to whole clicks whenever a click graduation came with the request, whatever the unit. A graduation sent with a
+  MIL, MOA, SMOA or IPHY unit is now ignored, as the CLI ignores it; a malformed one is still refused, and so is
+  `clicks` without a graduation. `card.range_table`, 2650 fps, G7 0.262, 175 gr, 0.308 in, 1.5 in sight, 100 yd zero,
+  `adjustment_unit: "mil"` with `elevation_click_value: "0.1mil"`: `drop_adj` at 200 / 300 / 400 yd was 6 / 14 / 23
+  clicks and is 0.578 / 1.373 / 2.291 MIL. A stored card request that carried a graduation beside an angular unit
+  reprints in that unit.
+- **A wind card in clicks takes the windage graduation alone.** The same request with `card.wind`,
+  `adjustment_unit: "clicks"`, `windage_click_value: "0.25moa"` and `wind_speeds: [5, 10]` was refused
+  (`adjustment_unit 'clicks' requires elevation_click_value`) and now prints -3/-5, -4/-8, -6/-11 and -7/-15 clicks at
+  200 to 500 yd. A request with only `elevation_click_value` prints what it did, and with both the windage graduation is used.
+- **The windage correction of a zero set is dialed the way it says.** The card service's `range_table` and `wind`
+  cards subtract it (it was added); for a 100 yd zero at 300 yd with 10 mph from the right, a set storing -0.1 read
+  -0.75 MIL and the same load as a zero offset reads -0.55 (the CHANGELOG's numbers). Elevation does not change.
+- **`true.dsf` no longer ends its flight at the ground.** A 2800 fps .308, G7 0.25, 175 gr, 1.5 in sight, 100 yd zero
+  refused `dsf` at 600, 900 and 1100 yd as `trajectory does not reach 600 yd (solved to 527 yd)`; 600 and 900 yd are
+  now refused only as supersonic (Mach 1.60 and 1.23) and 1100 yd derives a point (Mach 1.01) (the CHANGELOG's
+  numbers). A point that derived before derives the same values. The 90%-of-range reliability warning now fires only
+  for a flight that ended short of its solve envelope.
+- **Rust API:** nothing in this binding's Python surface changes with `solve_json::ShotV1` and `ResolvedShotV1` gaining
+  `zero_frame`, or with `wez::WezTargetSizeJson` gaining `diameter_m`. The CLI-only and browser-only items in the
+  engine's CHANGELOG (option case, table layout, `--target-size`, PDF dope card text, the `lead` and `estimate-bc`
+  changes) do not reach this binding.
+
+**Newly erroring calls in 0.52.0 itself** (on top of the list above): flying `ekman_spiral` / `custom_layers` with shear
+on; a bridge `solve` with `effects.wind_shear_model` set to either; a card request with `clicks` and no graduation
+for the elevation axis of `card.come_ups` / `card.range_table`.
 
 ## Updating from 0.51.0
 
