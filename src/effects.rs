@@ -109,6 +109,11 @@ pub fn compute_stability_advanced(
 }
 
 /// Advanced spin drift (meters) with full explicit parameters.
+///
+/// The model is the Litz formula of `stability_factor`, `time_of_flight_s` and `is_right_twist`
+/// (with a guard on `muzzle_velocity_mps` and `air_density_kg_m3`). `velocity_mps`,
+/// `spin_rate_rad_s`, `caliber_m` and `mass_kg` are accepted for compatibility; not used by the
+/// calculation. `bullet_type` is refused when given for the same reason.
 #[pyfunction]
 #[pyo3(signature = (stability_factor, time_of_flight_s, velocity_mps, muzzle_velocity_mps, spin_rate_rad_s, caliber_m, mass_kg, air_density_kg_m3, is_right_twist, bullet_type=None))]
 #[allow(clippy::too_many_arguments)]
@@ -148,6 +153,9 @@ pub fn compute_spin_drift_advanced(
 
 /// Simple spin drift interface (uses the advanced model with typical .308
 /// defaults for the unspecified parameters) — mirrors ballistics_rust.
+///
+/// `twist_rate` is accepted for compatibility; not used by the calculation beyond its zero check
+/// (0 returns 0.0): the drift follows `stability`, `time_s` and `is_twist_right`.
 #[pyfunction]
 pub fn compute_spin_drift(
     time_s: f64,

@@ -469,20 +469,30 @@ const DEFAULT_WIND_SHEAR_MODEL: &str = "power_law";
 fn resolve_wind_shear_model(d: &Bound<'_, PyDict>, enable_wind_shear: bool) -> PyResult<String> {
     Ok(match opt_string(d, "wind_shear_model")? {
         Some(model) => {
-            if !WIND_SHEAR_MODELS.contains(&model.as_str()) {
-                return Err(PyValueError::new_err(format!(
-                    "invalid value '{model}' for 'wind_shear_model' [possible values: {}]",
-                    WIND_SHEAR_MODELS.join(", ")
-                )));
-            }
-            model
+            // The CLI's `--wind-shear-model` names and aliases (clap `WindShearModelArg`),
+            // matched case-insensitively, stored as the canonical name.
+            let canonical = match model.to_lowercase().as_str() {
+                "none" => "none",
+                "logarithmic" => "logarithmic",
+                "power_law" | "power-law" | "powerlaw" | "exponential" => "power_law",
+                "ekman_spiral" | "ekman-spiral" | "ekman" => "ekman_spiral",
+                "custom_layers" | "custom-layers" | "custom" => "custom_layers",
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "invalid value '{model}' for 'wind_shear_model' [possible values: {}]",
+                        WIND_SHEAR_MODELS.join(", ")
+                    )))
+                }
+            };
+            canonical.to_string()
         }
         None if enable_wind_shear => DEFAULT_WIND_SHEAR_MODEL.to_string(),
         None => "none".to_string(),
     })
 }
 
-/// The values of the CLI's `--wind-shear-model` (exact lowercase names, as clap accepts them).
+/// The CLI's `--wind-shear-model` canonical names (aliases `power-law`, `powerlaw`, `exponential`,
+/// `ekman-spiral`, `ekman`, `custom-layers`, `custom` are accepted too).
 const WIND_SHEAR_MODELS: [&str; 5] = ["none", "logarithmic", "power_law", "ekman_spiral", "custom_layers"];
 
 /// Whether the dict's `value_key` (`temperature` or `pressure`) is a reading the caller

@@ -40,9 +40,10 @@ is still G1). Setting `inputs.bc = x` on an existing object keeps its model.
   hPa). `calculate_zero_angle` likewise reads the dict when its keyword is left out: for the G1 load at 300
   yd the zero was 2.954102 mrad whatever the dict said, and is 3.060150 for `temperature=-20` and 2.973938 for a
   40 km/h headwind (`wind_speed=40, wind_angle=0`).
-- **Strings are parsed as the CLI parses them.** `wind_shear_model` takes the CLI's five values
-  (`none`, `logarithmic`, `power_law`, `ekman_spiral`, `custom_layers`; lowercase, as clap accepts them); anything
-  else used to fly the power law. `transonic_correction`'s `shape_str`, `get_projectile_shape`'s `g_model`
+- **Strings are parsed as the CLI parses them.** `wind_shear_model` takes the CLI's names and aliases
+  (`none`, `logarithmic`, `power_law`/`power-law`/`powerlaw`/`exponential`, `ekman_spiral`/`ekman-spiral`/`ekman`,
+  `custom_layers`/`custom-layers`/`custom`, in any case, kept as the canonical name); anything else used to fly
+  the power law. `transonic_correction`'s `shape_str`, `get_projectile_shape`'s `g_model`
   (it compared to "G7" exactly, so "g7" read as another model), `compute_stability_advanced`'s `bullet_type`
   (the engine read any other string as the generic bullet) and `monte_carlo_parallel`'s `param_names`
   (an unknown name was dropped) are validated the same way.
@@ -127,9 +128,9 @@ what is accepted.
   `{"ok": false}` envelope with `error.code` `invalid_value` and the path of the missing field).
 - **Drag-model strings:** unknown names that flew G7 ("G3", a typo, ""), and substring forms ("G12" was G1,
   "xG7", "G7 ", "G1G7"). Message `invalid drag model 'x' [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]`.
-- **Wind shear model:** anything but the CLI's five lowercase names, including "Power_Law", "powerlaw",
-  "exponential" and "ekman", which flew the power law or Ekman spiral. `invalid value 'x' for
-  'wind_shear_model' [possible values: none, logarithmic, power_law, ekman_spiral, custom_layers]`.
+- **Wind shear model:** anything that is not one of the CLI's names or aliases, which used to fly the power law
+  (`bogus`, "power law", "logarithm"). `invalid value 'x' for 'wind_shear_model' [possible values: none,
+  logarithmic, power_law, ekman_spiral, custom_layers]`.
 - **Other strings:** an unknown `shape_str` or `g_model` (was Spitzer or not-G7), an unknown stability `bullet_type`
   (was the generic bullet), an unknown or mismatched `param_names` entry in `monte_carlo_parallel` (was
   dropped; also a different number of names and columns), and any `bullet_type` passed to
@@ -432,6 +433,15 @@ Drag model selection.
 
 A BC is never flown without its drag model: `BallisticInputs(bc=..., drag_model=...)` takes both, and `bc` alone raises. With no BC at all the object is the default pair, 0.5 on G1.
 The dict's `drag_model` / `bc_type` take the same nine names, in any case.
+
+### Spin-drift helpers
+
+- `compute_spin_drift_advanced(stability_factor, time_of_flight_s, velocity_mps, muzzle_velocity_mps,
+  spin_rate_rad_s, caliber_m, mass_kg, air_density_kg_m3, is_right_twist)`: the Litz drift of the stability
+  factor, time of flight and twist direction. `velocity_mps`, `spin_rate_rad_s`, `caliber_m` and `mass_kg` are
+  accepted for compatibility; not used by the calculation. A `bullet_type` is refused for the same reason.
+- `compute_spin_drift(time_s, stability, twist_rate, is_twist_right)`: `twist_rate` is accepted for
+  compatibility; not used by the calculation beyond its zero check (0 returns 0.0).
 
 ### `bridge_call(request_json: str) -> str`
 

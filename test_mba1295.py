@@ -23,6 +23,7 @@ from ballistics_engine import (
     WindConditions,
     auto_zero_inputs,
     calculate_atmosphere,
+    compute_spin_drift,
     compute_spin_drift_advanced,
     compute_stability_advanced,
     compute_stability_coefficient,
@@ -1082,7 +1083,19 @@ def test_strict_string_inputs():
         "fast_integrate": lambda d: fast_integrate(d, [], 300.0, 0.0, init, (0.0, 1.0), atm),
         "run_monte_carlo": lambda d: run_monte_carlo(d, {"num_simulations": 2}),
     }
-    for bad in ("powerlaw", "Power_Law", "exponential", "ekman", "bogus", "", "POWER_LAW"):
+    aliases = {
+        "none": "none", "logarithmic": "logarithmic", "power_law": "power_law", "power-law": "power_law",
+        "powerlaw": "power_law", "exponential": "power_law", "ekman_spiral": "ekman_spiral",
+        "ekman-spiral": "ekman_spiral", "ekman": "ekman_spiral", "custom_layers": "custom_layers",
+        "custom-layers": "custom_layers", "custom": "custom_layers",
+    }
+    for alias, canon in aliases.items():
+        for spelled in (alias, alias.upper(), alias.title()):
+            a = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=spelled))
+            c = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=canon))
+            check(f"wind_shear_model={spelled!r} is the CLI's {canon}", a.wind_shear_model == c.wind_shear_model == canon,
+                  f"{a.wind_shear_model} {c.wind_shear_model}")
+    for bad in ("bogus", "", "power law", "power__law", "logarithm", "ekmans", "layers"):
         for how, call in paths.items():
             try:
                 call(dict(load, enable_wind_shear=True, wind_shear_model=bad))
@@ -1118,6 +1131,12 @@ def test_strict_string_inputs():
         check("compute_spin_drift_advanced bullet_type is refused (it is never read)", False, "no exception")
     except ValueError as e:
         check("compute_spin_drift_advanced bullet_type is refused (it is never read)", "no effect" in str(e), str(e))
+    base_sd = compute_spin_drift_advanced(2.0, 1.0, 600.0, 800.0, 3000.0, 0.00782, 0.0113, 1.225, True)
+    check("compute_spin_drift_advanced: velocity, spin rate, caliber and mass are accepted and not used",
+          compute_spin_drift_advanced(2.0, 1.0, 1.0, 800.0, 1.0, 1.0, 1.0, 1.225, True) == base_sd)
+    check("compute_spin_drift: twist_rate is not used beyond its zero check",
+          compute_spin_drift(1.0, 2.0, 7.0, True) == compute_spin_drift(1.0, 2.0, 14.0, True)
+          and compute_spin_drift(1.0, 2.0, 0.0, True) == 0.0)
     check("compute_spin_drift_advanced without bullet_type still runs",
           compute_spin_drift_advanced(2.0, 1.0, 600.0, 800.0, 3000.0, 0.00782, 0.0113, 1.225, True) > 0.0)
 
