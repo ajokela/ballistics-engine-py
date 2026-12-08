@@ -282,7 +282,7 @@ def test_auto_zero_then_solve_lands_near_sight_line():
     zeroed = solver_from_dict(zeroed_dict, max_range_m=500.0).solve()
     y_zeroed, _ = yz_at(zeroed.points, 200.0)
 
-    # Trajectory y is measured from the bore at the muzzle; the line of sight sits one sight
+    # Trajectory y starts at the muzzle height (0 here); the line of sight sits one sight
     # height above it, and auto_zero_inputs zeroes on the line of sight by default.
     sight_yd = d["sight_height_inches"] / 36.0
     check(

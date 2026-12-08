@@ -30,9 +30,9 @@ Nothing else moves: a `TrajectorySolver` without `auto_zero` flies exactly the n
   it zeroes on the line of sight at `zero_distance_yards` and flies that angle, as the CLI's
   `trajectory --auto-zero` does. A non-zero `muzzle_angle_degrees` wins over it.
 - `BallisticInputs.muzzle_angle_degrees` (constructor argument and property, default 0).
-- `TrajectoryPoint.drop_inches`: inches below the line of sight. `y` is unchanged and is the
-  height relative to the bore at the muzzle, not relative to the line of sight as this README
-  used to say.
+- `TrajectoryPoint.drop_inches`: inches below the line of sight. `y` is unchanged, and it is not
+  measured from the line of sight as this README used to say: it is the height in yards on a
+  scale where the muzzle sits at `muzzle_height_inches` (0 by default).
 
 **Newly erroring calls.** None: every existing call has the same signature, and a
 `TrajectorySolver` without `auto_zero` cannot fail where it did not before. Zeroing on the line
@@ -98,14 +98,14 @@ print(f"Impact velocity: {result.impact_velocity_fps:.1f} fps")
 print(f"Impact energy: {result.impact_energy_ftlbs:.1f} ft-lbs")
 
 # Iterate through trajectory points. drop_inches is measured from the line of sight
-# (positive = below it); y is the height relative to the bore at the muzzle.
+# (positive = below it); y starts at the muzzle height, 0 here.
 for point in result.points[::20]:
     print(f"Time: {point.time:.2f}s, X: {point.x:.1f}yd, drop: {point.drop_inches:.2f}in, V: {point.velocity_fps:.1f}fps")
 ```
 
-`TrajectoryPoint.y` is the height in yards relative to the bore at the muzzle, not relative to the
-line of sight: the line of sight is horizontal at `sight_height_inches` above the bore (plus
-`muzzle_height_inches` when it is set). `drop_inches` is the distance below the line of sight, so
+`TrajectoryPoint.y` is the height in yards on a scale where the muzzle sits at
+`muzzle_height_inches` (0 by default). It is not measured from the line of sight, which is
+horizontal at `muzzle_height_inches + sight_height_inches`. `drop_inches` is the distance below the line of sight, so
 a bullet zeroed at 100 yards reads 0.00 there.
 
 ## Units
@@ -238,7 +238,7 @@ Individual point along trajectory.
 **Properties:**
 - `time` (float): Time in seconds
 - `x` (float): Downrange distance in yards
-- `y` (float): Vertical position in yards, relative to the bore at the muzzle (not the line of sight, which is `sight_height_inches` above it, plus `muzzle_height_inches`)
+- `y` (float): Vertical position in yards; the muzzle starts at `muzzle_height_inches` (0 by default) and the line of sight is at `muzzle_height_inches + sight_height_inches`
 - `z` (float): Lateral position in yards
 - `velocity_fps` (float): Velocity in fps
 - `energy_ftlbs` (float): Kinetic energy in ft-lbs

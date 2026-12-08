@@ -230,7 +230,8 @@ pub struct PyTrajectoryPoint {
     /// Inches the bullet is BELOW the line of sight at this point (negative = above it), the
     /// same sign as the engine's sampled `drop_m`. The line of sight is horizontal at
     /// `muzzle_height + sight_height`, so a bullet zeroed on it reads 0.00 at the zero
-    /// distance. Unlike `y`, which is the height relative to the bore at the muzzle.
+    /// distance. `y`, unlike it, is the height on a scale where the muzzle sits at
+    /// `muzzle_height` (0 by default).
     #[pyo3(get)]
     pub drop_inches: f64,
 }
