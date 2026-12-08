@@ -131,8 +131,7 @@ what is accepted.
 - **Drag-model strings:** unknown names that flew G7 ("G3", a typo, ""), and substring forms ("G12" was G1,
   "xG7", "G7 ", "G1G7"). Message `invalid drag model 'x' [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]`.
 - **Wind shear model:** anything that is not one of the CLI's names or aliases, which used to fly the power law
-  (`bogus`, "power law", "logarithm"). The names `ekman_spiral` and `custom_layers` (and `ekman`, `custom`) still
-  parse, but engine 0.52.0 refuses to fly them (see "Engine 0.52.0"). `invalid value 'x' for 'wind_shear_model' [possible values: none,
+  (`bogus`, "power law", "logarithm"). `ekman_spiral` and `custom_layers` (and `ekman`, `custom`) parse as the CLI's names and are now flown (see "Engine 0.52.0"). `invalid value 'x' for 'wind_shear_model' [possible values: none,
   logarithmic, power_law, ekman_spiral, custom_layers]`.
 - **Other strings:** an unknown `shape_str` or `g_model` (was Spitzer or not-G7), an unknown stability `bullet_type`
   (was the generic bullet), an unknown or mismatched `param_names` entry in `monte_carlo_parallel` (was
@@ -151,20 +150,30 @@ and failed on exactly the cases 0.51.1 did. `BallisticInputs(...)` also accepts 
 
 **Engine 0.52.0.** The engine changes a user of this binding can reach, from the engine's CHANGELOG. Numbers are
 from running the released 0.51.1 build against this one, except where the CHANGELOG's own are quoted.
-- **A wind shear model no solver applies is refused.** `ekman_spiral` and `custom_layers` (and `ekman`, `custom`)
-  were accepted and flew the wind exactly as entered, bit-identical to `none`. With `enable_wind_shear` set,
-  `TrajectorySolver.solve()` now raises `ValueError`: `wind shear model 'ekman_spiral' is not applied to a
-  trajectory: an Ekman spiral is the wind above the surface layer and needs a geostrophic wind that no input
-  supplies. The models applied are logarithmic and power_law; none applies no shear` (for `custom_layers`: `no input
-  supplies the wind layers it needs`). `bridge_call("solve")` returns the failure envelope, `error.code`
-  `command_failed` over an `invalid_value` at `$.effects.wind_shear_model`, and the `wind_shear_model_not_modeled`
-  warning is gone. `none`, `logarithmic` and `power_law` fly as before: 168 gr, G1 0.475, 2700 fps launched at 2
-  degrees in a 10 mph full-value crosswind, lateral at 1200 yd (yards, from a run): none -4.4086, power_law -4.6464,
-  logarithmic -4.6825, and ekman_spiral and custom_layers were -4.4086 (the same as none) and now raise. With shear off the name is
-  harmless. `fast_integrate` has no way to refuse and still flies the two names unsheared.
+- **`ekman_spiral` and `custom_layers` are flown; they were silent no-ops.** With `enable_wind_shear` on, both names
+  were accepted and flew the wind exactly as entered, bit-identical to `none`. Now (CLI numbers, reproduced here to
+  4 places; 168 gr, G1 0.475, 2700 fps, 10 mph crosswind from 90 degrees, launched at 2 degrees, lateral at 1200 yd in
+  yards): none -4.4077, power_law -4.6462, logarithmic -4.6824, ekman_spiral (latitude 45 or -45) -4.6824 (was -4.4077),
+  and two layers of 10 mph at 0 ft and 20 mph at 100 ft -6.4038 (was not expressible).
+  - `ekman_spiral` is a two-layer neutral boundary layer: bit-identical to `logarithmic` below about 100 m, an Ekman
+    spiral above it that veers in the north and backs in the south. A flat shot never leaves the surface layer, so
+    it reads as `logarithmic`. Launched at 10 degrees to 2500 yd into a 10 mph headwind (`wind_angle` 0) the lateral
+    is 0.0 under `logarithmic` and -1.2951 at `latitude` 45 and +1.2951 at -45; in the 10 mph crosswind the same
+    shot reads -20.5197 (none), -28.6143 (logarithmic), -29.914 (latitude 45) and -30.0967 (latitude -45).
+  - **New input `wind_layers`**: a list of `{"height_m": ..., "speed_mps": ..., "direction_deg": ...}` (metres above the
+    ground, m/s, the direction the wind comes FROM on `wind_angle`'s scale), flown with
+    `wind_shear_model="custom_layers"`. The layers are the wind, interpolated linearly in components between their
+    heights and held beyond them; one layer is a constant wind. `fast_integrate` and `derivatives` read it too.
+  - **Newly erroring** (`ValueError`, the engine's messages): `ekman_spiral` without a `latitude`, or within 5 degrees of
+    the equator; `custom_layers` without `wind_layers`; `wind_layers` beside a `wind_speed`, a `WindConditions` or
+    wind segments, or without the `custom_layers` model; two layers at one height; an unknown model name (this
+    binding already refused those). `bridge_call("solve")` does the same through its failure envelope, with
+    `atmosphere.latitude_rad` for Ekman, and the `wind_shear_model_not_modeled` warning is gone.
+  - `fast_integrate` and `derivatives` call engine kernels that return only the launch point for shear they cannot
+    fly, so this binding validates first and raises the same messages.
 - **Every zero leaves out the shot's Coriolis.** `calculate_zero_angle`, `auto_zero_inputs` and the bridge's `solve`
   with `effects.coriolis` and a zero distance used to search the zero with Coriolis on; the engine now flies its
-  zero trials without Coriolis, latitude and shot bearing and the trajectory after the zero still carries them,
+  zero trials without Coriolis, latitude (kept when `ekman_spiral` reads it) and shot bearing and the trajectory after the zero still carries them,
   as the CLI's `trajectory --auto-zero` does. `calculate_zero_angle` for the 168 gr G1 0.475, 2700 fps load with
   `enable_coriolis`, `latitude=45`, `shot_direction=90` (east), 2 in sight height, 100 yd zero: 1.245117 mrad before,
   1.251221 after (the zero without Coriolis). Bridge `solve`, 0.0508 m sight height, 91.44 m zero, latitude 45
@@ -206,9 +215,9 @@ from running the released 0.51.1 build against this one, except where the CHANGE
   engine's CHANGELOG (option case, table layout, `--target-size`, PDF dope card text, the `lead` and `estimate-bc`
   changes) do not reach this binding.
 
-**Newly erroring calls in 0.52.0 itself** (on top of the list above): flying `ekman_spiral` / `custom_layers` with shear
-on; a bridge `solve` with `effects.wind_shear_model` set to either; a card request with `clicks` and no graduation
-for the elevation axis of `card.come_ups` / `card.range_table`.
+**Newly erroring calls in 0.52.0 itself** (on top of the list above): `ekman_spiral` without a latitude at least 5 degrees
+from the equator; `custom_layers` without layers; layers beside an entered wind; a card request with `clicks` and no
+graduation for the elevation axis of `card.come_ups` / `card.range_table`.
 
 ## Updating from 0.51.0
 
