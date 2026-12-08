@@ -25,7 +25,7 @@ import sys
 import ballistics_engine
 from ballistics_engine import bridge_call
 
-EXPECTED_ENGINE_VERSION = "0.51.0"
+EXPECTED_ENGINE_VERSION = "0.52.0"
 
 FAILURES = []
 
@@ -147,15 +147,21 @@ def main():
             "the flag was accepted but inert",
         )
 
-    print("\nekman_spiral is accepted but warns rather than passing silently")
-    ekman = json.loads(call("solve", lofted_request({"wind_shear_model": "ekman_spiral"})))
-    check("ok is True", ekman.get("ok") is True, str(ekman)[:400])
-    warnings = json.dumps(ekman["result"].get("warnings", []))
-    check(
-        "carries wind_shear_model_not_modeled",
-        "wind_shear_model_not_modeled" in warnings,
-        warnings[:400],
-    )
+    print("\nekman_spiral and custom_layers are refused (engine 0.52.0): no solver applies them")
+    for model, reason in (
+        ("ekman_spiral", "needs a geostrophic wind that no input supplies"),
+        ("custom_layers", "no input supplies the wind layers it needs"),
+    ):
+        refused = json.loads(call("solve", lofted_request({"wind_shear_model": model})))
+        check(f"{model}: ok is False", refused.get("ok") is False, str(refused)[:400])
+        text = json.dumps(refused.get("error", {}))
+        check(
+            f"{model}: the engine's refusal names the model and why",
+            f"wind shear model '{model}' is not applied to a trajectory" in text and reason in text,
+            text[:500],
+        )
+        check(f"{model}: invalid_value at $.effects.wind_shear_model",
+              "invalid_value" in text and "$.effects.wind_shear_model" in text, text[:500])
 
     print("\nthe other two bridge-only solve inputs reach the engine")
     # atmosphere.pressure_reference: "qnh" reads the given pressure as sea-level-corrected

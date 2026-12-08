@@ -1394,6 +1394,35 @@ def test_inputs_nothing_reads_are_refused():
     check("the same keys left false, or equal to the diameter and mass, are accepted", True)
 
 
+def test_wind_shear_models_the_solver_applies():
+    """Engine 0.52.0 refuses to fly a shear model no solver applies. Parsing still accepts the
+    CLI's names and aliases (an alias maps to its canonical name); flying ekman_spiral or
+    custom_layers with shear on raises with the engine's message; power_law and logarithmic fly."""
+    print("test_wind_shear_models_the_solver_applies")
+    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "wind_speed": 16.09344, "wind_angle": 90.0}
+    for alias, canon in (("ekman", "ekman_spiral"), ("Ekman-Spiral", "ekman_spiral"),
+                         ("custom", "custom_layers"), ("CUSTOM-LAYERS", "custom_layers")):
+        bi = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=alias))
+        check(f"{alias!r} still parses to {canon}", bi.wind_shear_model == canon, bi.wind_shear_model)
+    for model, reason in (("ekman_spiral", "needs a geostrophic wind that no input supplies"),
+                          ("ekman", "needs a geostrophic wind that no input supplies"),
+                          ("custom_layers", "no input supplies the wind layers it needs"),
+                          ("custom", "no input supplies the wind layers it needs")):
+        bi = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=model))
+        try:
+            TrajectorySolver(bi).solve()
+            check(f"flying {model} with shear on is refused", False, "no exception")
+        except ValueError as e:
+            check(f"flying {model} with shear on is refused with the engine's message",
+                  "is not applied to a trajectory" in str(e) and reason in str(e), str(e))
+    # Shear off: the model is never applied, so the name is harmless.
+    TrajectorySolver(BallisticInputs.from_dict(dict(load, enable_wind_shear=False, wind_shear_model="ekman_spiral"))).solve()
+    for model in ("power_law", "logarithmic", "none"):
+        TrajectorySolver(BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=model))).solve()
+    check("power_law, logarithmic and none still fly, and so does a named model with shear off", True)
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -1423,6 +1452,7 @@ def main():
         test_unknown_dict_keys_warn,
         test_a_bc_needs_its_drag_model,
         test_inputs_nothing_reads_are_refused,
+        test_wind_shear_models_the_solver_applies,
     ]
     for t in tests:
         try:
