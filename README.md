@@ -38,9 +38,30 @@ Calls that pass the input explicitly do not change.
 - **Powder model: 1 fps per degF from 70 degF.** With `use_powder_sensitivity` set in a dict
   and `powder_temp_sensitivity` / `powder_temp` left out, the slope is 0.54864 m/s per degC
   (1 fps per degF) and the reference 21.1111 degC (70 degF), as the CLI's
-  `--use-powder-sensitivity`. They were 0 and 70 degC, so switching the model on did nothing:
-  with 35 degC (95 degF) air and the G1 load, bore y at 300 / 600 yd stayed -29.3532 /
-  -165.2015 and is now -28.7663 / -161.7762. Those two dict keys are degC and m/s per degC.
+  `--use-powder-sensitivity`. They were 0 and 70 degC, so switching the model on did nothing.
+  Those two dict keys are degC and m/s per degC.
+- **Powder model: the temperature of the air the shot is flown in.** The adjustment read the
+  dict's (or inputs') own `temperature` while a `TrajectorySolver` flew the air of its
+  `AtmosphericConditions`, so the two could disagree. The CLI has one `--temperature` for both;
+  now so does the binding: `TrajectorySolver` (with or without `auto_zero`), `auto_zero_inputs`
+  with `atmo`, and `calculate_zero_angle` with `temperature_f` use the flown air's temperature,
+  and `run_monte_carlo` already did. In 95 degF air with the G1 load and the powder model on
+  (slope 0.54864 m/s per degC from 70 degF), muzzle velocity was 2639.0 fps with the dict
+  temperature left out or 15 degC, 2576.0 fps at -20 degC and 2675.0 fps at 35 degC. It is now
+  2675.0 fps whatever the dict says, the CLI's `--temperature 95 --use-powder-sensitivity`, and
+  bore y at 300 / 600 yd goes from -29.6136 / -166.7248 (dict temperature left out) to
+  -28.7651 / -161.7597, the CLI's. The 100 yd zero (2 in sight height, dict temperature left
+  out) goes from 1.171875 to 1.290894 mrad.
+- **Drag model names: any of the engine's nine, any case.** `drag_model` / `bc_type` strings are
+  parsed as the engine's `DragModel::from_str` does: G1, G2, G5, G6, G7, G8, GI, GS and RA4, in
+  any case. The dict's `drag_model` string used to fly G7 for anything but "G1", "G6" and
+  "G8" written in capitals, so `"g1"`, "G2", "G5", "GI", "GS" and "RA4" all flew G7. With the
+  load above (flown from the bore, bore y at 300 / 600 / 900 yd): `"g1"` was -25.61 / -119.87 /
+  -323.18 (G7) and is -29.91 / -173.37 / -568.99; "G2" was the same G7 numbers and is
+  -25.47 / -118.86 / -321.10; "GI" is now -30.14 / -174.32 / -565.99; "RA4" -29.11 / -159.00 /
+  -502.97. Each of the nine matches the CLI's `--drag-model` to 0.001 in. `DragModel` has
+  `g2()`, `g5()`, `g6()`, `gi()`, `gs()`, `ra4()` and `DragModel.from_name("ra4")` as well, and
+  `get_drag_coefficient` takes the nine names.
 - **Atmosphere helpers: 50 percent humidity.** `calculate_atmosphere(altitude_m, ...)` and
   `get_local_atmosphere(altitude_m, ...)` took dry air (0 percent) when `humidity_percent` was
   left out; they now take 50, as the engine's flights and the CLI's `--humidity`. At sea level
@@ -51,8 +72,9 @@ Calls that pass the input explicitly do not change.
   off were identical, and a tip-off yaw of 0.02 flew the same path at decay distances of 20 and
   50. Both are now the engine's and the CLI's values.
 
-**What is new.** Nothing new in the API. The defaults of every input are listed under
-"Defaults, and how they compare with the CLI" below.
+**What is new.** `DragModel.g2()`, `g5()`, `g6()`, `gi()`, `gs()`, `ra4()` and
+`DragModel.from_name(name)`, so the class API can fly every model the engine has. The defaults of
+every input are listed under "Defaults, and how they compare with the CLI" below.
 
 **Kept as this binding's own, and now documented.** The bore height (`muzzle_height_inches` 0,
 the CLI's 60 in) and the ground (the CLI stops a flight at the ground, this does not): they move
@@ -61,8 +83,20 @@ shot from 60 in ends at 400.88 yd in the CLI. The Monte Carlo spreads
 (`run_monte_carlo`'s `params`), the bullet and velocity the CLI requires (`bc` 0.5,
 168 gr, 2650 fps, 0.308 in, `zero_distance_yards` 100) and the unit conventions stay.
 
-**Newly erroring calls.** None. A sweep of 500 loads (velocity 0 to 4500 fps, mass 0 to 750 gr,
-diameter 0 to 1 in, BC 0 to 1.2) through `TrajectorySolver` from the class and the dict,
+**Newly erroring calls.** Only drag-model strings, by kind. All raise `ValueError` worded as the
+CLI's refusal of a bad `--drag-model` (`invalid drag model 'x' [possible values: g1, g2, g5, g6,
+g7, g8, gi, gs, ra4]`), from `from_dict`, every dict function, `DragModel.from_name` and
+`get_drag_coefficient`:
+- Unknown names, which used to fly G7 without a word in the dict's `drag_model`: "G3", "G4",
+  a typo, an empty string.
+- Substring forms, which used to match by containing "G1", "G6", "G7" or "G8": "G12" (was G1),
+  "xG7" (was G7), "G7 " with a trailing space, "G1G7". Write the bare name.
+- `bc_type` and `get_drag_coefficient` already refused unknown names; they now accept the nine
+  names and refuse the same strings with the new wording (the message used to begin "Invalid
+  BC type" / "Invalid drag model" and list four models).
+
+Nothing else raises where 0.51.1 did not: a sweep of 500 loads (velocity 0 to 4500 fps, mass 0 to
+750 gr, diameter 0 to 1 in, BC 0 to 1.2) through `TrajectorySolver` from the class and the dict,
 `calculate_zero_angle`, `auto_zero_inputs`, spin drift and the powder model, six calls each,
 raised exactly where 0.51.1 raised and nowhere else. `BallisticInputs(...)` now also accepts
 `None` for `bullet_length_inches` and `twist_rate_inches`.
@@ -193,7 +227,7 @@ marked.
 | Atmosphere (`AtmosphericConditions`; dict keys left out) | ICAO standard at the altitude; humidity 50 %; altitude 0 | the same |
 | Humidity of `calculate_atmosphere`, `get_local_atmosphere` | 50 % | `--humidity` 50 |
 | Wind shear (dict `enable_wind_shear` alone) | `power_law` | `power_law` |
-| Powder model (dict `use_powder_sensitivity` alone) | 0.54864 m/s per degC from 21.1111 degC (1 fps per degF from 70 degF) | 1 fps per degF from 70 degF |
+| Powder model (dict `use_powder_sensitivity` alone) | 0.54864 m/s per degC from 21.1111 degC (1 fps per degF from 70 degF), at the temperature of the air flown | 1 fps per degF from 70 degF at `--temperature` |
 | Zero functions' `target_height_inches` | 0, an offset from the line of sight | `--target-height` 0 on the line of sight |
 | Bullet and velocity: `bc` 0.5, 168 gr, 2650 fps, 0.308 in, `zero_distance_yards` 100 | binding's own | required |
 | Bore height (`muzzle_height_inches`) and ground (`ground_threshold`) | 0 in, 100 m below the muzzle | 60 in bore, flight ends at the ground |
@@ -201,9 +235,8 @@ marked.
 
 `BallisticInputs.from_dict` and every dict-taking function read the same keys with the same
 defaults. In a dict, `temperature` (degC), `pressure` (hPa) and `humidity` (percent) left out
-fly the ICAO standard atmosphere, and `TrajectorySolver` takes its air from its own
-`AtmosphericConditions` argument, not from those keys; the powder model, though, reads the dict's
-`temperature` as the air temperature.
+fly the ICAO standard atmosphere, and `TrajectorySolver` takes its air, and the powder model its
+temperature, from its own `AtmosphericConditions` argument, not from those keys.
 
 ## Units
 
@@ -348,9 +381,12 @@ Drag model selection.
 **Static methods:**
 - `DragModel.g1()`: G1 drag model (flat base)
 - `DragModel.g7()`: G7 drag model (boat tail)
+- `DragModel.g8()`: G8 drag model (boat tail with meplat)
+- `DragModel.g2()`, `g5()`, `g6()`, `gi()`, `gs()`, `ra4()`: the engine's other reference models
+- `DragModel.from_name(name)`: any of the nine by name, in any case; anything else is a `ValueError`
 
 A `BallisticInputs` has the G1 drag model until you set `drag_model` (the CLI's `--drag-model` default).
-- `DragModel.g8()`: G8 drag model (boat tail with meplat)
+The dict's `drag_model` / `bc_type` take the same nine names, in any case.
 
 ### `bridge_call(request_json: str) -> str`
 

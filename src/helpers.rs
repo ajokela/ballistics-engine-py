@@ -4,21 +4,8 @@
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use ::ballistics_engine::DragModel;
 
-fn parse_drag_model(s: &str) -> PyResult<DragModel> {
-    Ok(match s.to_uppercase().as_str() {
-        "G1" => DragModel::G1,
-        "G6" => DragModel::G6,
-        "G7" => DragModel::G7,
-        "G8" => DragModel::G8,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "Invalid drag model: '{s}'. Expected G1, G6, G7, or G8."
-            )))
-        }
-    })
-}
+use crate::inputs::parse_drag_model;
 
 /// Drag coefficient for a Mach number and standard drag model.
 #[pyfunction]

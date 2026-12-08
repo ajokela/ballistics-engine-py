@@ -313,6 +313,9 @@ pub fn calculate_zero_angle(
         humidity: humidity_pct,
         altitude: altitude_ft * 0.3048, // ft -> m
     };
+    // The powder model reads the temperature of the air the shot is flown in (the CLI's one
+    // `--temperature`), not the dict's own `temperature` key.
+    bi.temperature = atmosphere.temperature;
 
     calculate_zero_angle_with_station_presence(
         bi,

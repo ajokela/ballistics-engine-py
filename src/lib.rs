@@ -73,6 +73,43 @@ impl PyDragModel {
         PyDragModel { inner: DragModel::G8 }
     }
 
+    #[staticmethod]
+    fn g2() -> Self {
+        PyDragModel { inner: DragModel::G2 }
+    }
+
+    #[staticmethod]
+    fn g5() -> Self {
+        PyDragModel { inner: DragModel::G5 }
+    }
+
+    #[staticmethod]
+    fn g6() -> Self {
+        PyDragModel { inner: DragModel::G6 }
+    }
+
+    #[staticmethod]
+    fn gi() -> Self {
+        PyDragModel { inner: DragModel::GI }
+    }
+
+    #[staticmethod]
+    fn gs() -> Self {
+        PyDragModel { inner: DragModel::GS }
+    }
+
+    #[staticmethod]
+    fn ra4() -> Self {
+        PyDragModel { inner: DragModel::RA4 }
+    }
+
+    /// Parse a name (case-insensitive: G1, G2, G5, G6, G7, G8, GI, GS, RA4); anything else is a
+    /// `ValueError`.
+    #[staticmethod]
+    fn from_name(name: &str) -> PyResult<Self> {
+        Ok(PyDragModel { inner: crate::inputs::parse_drag_model(name)? })
+    }
+
     fn __repr__(&self) -> String {
         format!("{:?}", self.inner)
     }
@@ -699,6 +736,9 @@ impl PyTrajectorySolver {
         // No atmosphere is sea level with nothing typed.
         let atmosphere =
             atmosphere.unwrap_or_else(|| PyAtmosphericConditions::new(None, None, 50.0, 0.0));
+        // The powder model reads the temperature of the air the shot is flown in (the CLI's one
+        // `--temperature`), not the inputs' own `temperature`.
+        rust_inputs.temperature = atmosphere.to_rust().temperature;
 
         if auto_zero && rust_inputs.muzzle_angle == 0.0 {
             let zero_distance_m = rust_inputs.target_distance;
@@ -869,6 +909,10 @@ pub fn auto_zero_inputs(
     // offset from the line of sight (muzzle_height + sight_height).
     let target_height_m =
         bi.muzzle_height + bi.sight_height + target_height_inches * INCHES_TO_METERS;
+
+    // The powder model reads the temperature of the air the shot is flown in (the CLI's one
+    // `--temperature`), whatever the dict's own `temperature` says.
+    bi.temperature = rust_atmo.temperature;
 
     ::ballistics_engine::calculate_zero_angle_with_station_presence(
         bi,

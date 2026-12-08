@@ -21,6 +21,7 @@ from ballistics_engine import (
     WindConditions,
     auto_zero_inputs,
     calculate_atmosphere,
+    get_drag_coefficient,
     calculate_zero_angle,
     get_local_atmosphere,
     run_monte_carlo,
@@ -911,6 +912,111 @@ def test_defaults_are_the_clis():
           and get_local_atmosphere(0.0, p4) != get_local_atmosphere(0.0, p4, 0.0))
 
 
+def test_drag_model_names():
+    """Every drag model the engine has flies its own drag, equal to `ballistics trajectory
+    -v 2650 -b 0.4 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact --drag-model <m>`
+    (CLI built from engine 0.52.0 work 5e80c41, empty HOME), bullet height relative to the bore
+    at 100 / 300 / 600 / 900 yd, to 1e-3 in (the CLI prints 4 places; the 60 in bore makes the
+    two frames identical). Names parse as the engine's `DragModel::from_str` does:
+    case-insensitive, nothing matched as a substring."""
+    print("test_drag_model_names")
+    cli = {
+        "G1": [-2.6279, -26.7963, -133.146, -384.6537],
+        "G2": [-2.5486, -24.2668, -106.5966, -265.8694],
+        "G5": [-2.5712, -24.9609, -113.5197, -295.439],
+        "G6": [-2.5596, -24.6244, -110.3353, -282.4841],
+        "G7": [-2.5517, -24.3563, -107.3123, -268.115],
+        "G8": [-2.5561, -24.5056, -108.9806, -276.0797],
+        "GI": [-2.6334, -26.9498, -134.2432, -386.8521],
+        "GS": [-2.7507, -31.1606, -183.898, -613.2018],
+        "RA4": [-2.619, -26.422, -127.574, -353.5384],
+    }
+    load = {"bc": 0.4, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
+
+    def flown(bi):
+        r = TrajectorySolver(bi).solve()
+        return [_y_at(r.points, x) - 60.0 for x in (100.0, 300.0, 600.0, 900.0)]
+
+    for name, want in cli.items():
+        for spelled in (name, name.lower()):
+            got = flown(BallisticInputs.from_dict(dict(load, drag_model=spelled)))
+            check(f"dict drag_model={spelled!r} flies the CLI's {name}",
+                  all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
+        got = flown(BallisticInputs.from_dict(dict(load, bc_type=name.lower())))
+        check(f"dict bc_type={name.lower()!r} flies the CLI's {name}",
+              all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
+        bi = BallisticInputs(bc=0.4, bullet_weight_grains=175.0, muzzle_velocity_fps=2650.0,
+                             bullet_diameter_inches=0.308)
+        bi.muzzle_height_inches = 60.0
+        bi.drag_model = getattr(DragModel, name.lower())()
+        got = flown(bi)
+        check(f"DragModel.{name.lower()}() flies the CLI's {name}",
+              all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
+        check(f"DragModel.from_name({name.lower()!r}) is {name}",
+              repr(DragModel.from_name(name.lower())) == name, repr(DragModel.from_name(name.lower())))
+    check("the nine models fly nine different paths",
+          len({tuple(round(v, 3) for v in w) for w in cli.values()}) == 9)
+
+    for bad in ("G3", "typo", "", "G12", "xG7", "G7 ", "G1G7", "ra", "G"):
+        for how, call in (
+            ("drag_model", lambda b=bad: BallisticInputs.from_dict(dict(load, drag_model=b))),
+            ("bc_type", lambda b=bad: BallisticInputs.from_dict(dict(load, bc_type=b))),
+            ("DragModel.from_name", lambda b=bad: DragModel.from_name(b)),
+            ("get_drag_coefficient", lambda b=bad: get_drag_coefficient(1.5, b)),
+        ):
+            try:
+                call()
+                check(f"{how}={bad!r} is refused", False, "no exception")
+            except ValueError as e:
+                check(f"{how}={bad!r} is refused with the CLI's wording",
+                      "invalid drag model" in str(e) and "possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4" in str(e),
+                      str(e))
+    check("get_drag_coefficient takes any of the nine names",
+          get_drag_coefficient(1.5, "ra4") == get_drag_coefficient(1.5, "RA4")
+          and get_drag_coefficient(1.5, "gs") != get_drag_coefficient(1.5, "g1"))
+
+
+def test_powder_model_reads_the_flown_air_temperature():
+    """One temperature drives both the air and the powder, as the CLI's `--temperature`. CLI
+    `trajectory -v 2650 -b 0.262 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact
+    --temperature 95 --use-powder-sensitivity` has muzzle velocity 2675.0 fps (2650 + 1 fps per
+    degF from 70) and bore y -28.7651 / -161.7597 in at 300 / 600 yd; with `--auto-zero 100` it
+    is 2.0004 / -14.8234 / -133.8741 in at 100 / 300 / 600 yd. The dict's own `temperature`
+    (-20 C, 15 C, 35 C, absent) must make no difference. 1e-3 in, 1e-6 fps."""
+    print("test_powder_model_reads_the_flown_air_temperature")
+    load = {"bc": 0.262, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0,
+            "use_powder_sensitivity": True}
+    hot = AtmosphericConditions(temperature_f=95.0)
+
+    def flown(d, **kw):
+        r = TrajectorySolver(BallisticInputs.from_dict(d), atmosphere=hot, **kw).solve()
+        return r, [_y_at(r.points, x) - 60.0 for x in (100.0, 300.0, 600.0)]
+
+    for tk in (None, -20.0, 15.0, 35.0):
+        d = dict(load) if tk is None else dict(load, temperature=tk)
+        r, got = flown(d)
+        check(f"muzzle velocity at 95 F is the CLI's 2675 fps (dict temperature {tk})",
+              abs(r.points[0].velocity_fps - 2675.0) < 1e-6, f"{r.points[0].velocity_fps}")
+        check(f"95 F flight with the powder model is the CLI's (dict temperature {tk})",
+              abs(got[1] + 28.7651) < 1e-3 and abs(got[2] + 161.7597) < 1e-3, f"{got}")
+        _, got = flown(d, auto_zero=True)
+        want = [2.0004, -14.8234, -133.8741]
+        check(f"95 F auto_zero flight with the powder model is the CLI's (dict temperature {tk})",
+              all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
+
+    # The zero functions: the angle does not depend on the dict's temperature either.
+    zs = [auto_zero_inputs(dict(load, temperature=t), 100.0, atmo=hot) for t in (-20.0, 15.0, 35.0)]
+    check("auto_zero_inputs with an atmosphere ignores the dict temperature for the powder model",
+          max(zs) - min(zs) < 1e-12, f"{zs}")
+    zs = [calculate_zero_angle(dict(load, temperature=t), 100.0, temperature_f=95.0) for t in (-20.0, 15.0, 35.0)]
+    check("calculate_zero_angle with temperature_f ignores the dict temperature for the powder model",
+          max(zs) - min(zs) < 1e-12, f"{zs}")
+    cold = auto_zero_inputs(dict(load), 100.0, atmo=AtmosphericConditions(temperature_f=20.0))
+    check("a colder flown atmosphere zeroes at a different angle", abs(cold - zs[0]) > 1e-6, f"{cold} {zs[0]}")
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -932,6 +1038,8 @@ def main():
         test_engine_0_50_humidity_units_and_derivatives_height_reference,
         test_trajectory_solver_auto_zero_and_drop_inches,
         test_defaults_are_the_clis,
+        test_drag_model_names,
+        test_powder_model_reads_the_flown_air_temperature,
     ]
     for t in tests:
         try:

@@ -61,17 +61,14 @@ const FPS_TO_MPS: f64 = 0.3048;
 const YARDS_TO_METERS: f64 = 0.9144;
 const KMH_TO_MPS: f64 = 1000.0 / 3600.0;
 
-fn parse_drag_model(s: &str) -> PyResult<DragModel> {
-    Ok(match s {
-        x if x.contains("G1") => DragModel::G1,
-        x if x.contains("G6") => DragModel::G6,
-        x if x.contains("G7") => DragModel::G7,
-        x if x.contains("G8") => DragModel::G8,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "Invalid BC type: '{s}'. Expected G1, G6, G7, or G8."
-            )))
-        }
+/// Parse a drag-model name with the engine's `DragModel::from_str` (case-insensitive; G1, G2, G5,
+/// G6, G7, G8, GI, GS, RA4). Anything else, including substring forms such as "G12" or "xG7",
+/// is a `ValueError` worded like the CLI's refusal of a bad `--drag-model`.
+pub(crate) fn parse_drag_model(s: &str) -> PyResult<DragModel> {
+    DragModel::from_str(s).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "invalid drag model '{s}' [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]"
+        ))
     })
 }
 
@@ -235,15 +232,14 @@ fn bool_field(
 }
 
 /// Resolve BC drag model: canonical `bc_type` (string, strictly validated) wins; falls
-/// back to the legacy `drag_model` key (a `DragModel` object OR a loosely-matched string,
-/// mirroring the historical `PyBallisticInputs.from_dict` behavior exactly); defaults to
-/// G7 when neither is present.
+/// back to the legacy `drag_model` key (a `DragModel` object OR a name string, parsed as `bc_type` is);
+/// defaults to G1 (the CLI's) when neither is present.
 fn resolve_bc_type(d: &Bound<'_, PyDict>) -> PyResult<(DragModel, String)> {
     if let Some(v) = d.get_item("bc_type")? {
         if !v.is_none() {
             let s: String = v.extract()?;
             let dm = parse_drag_model(&s)?;
-            return Ok((dm, s));
+            return Ok((dm, format!("{dm:?}")));
         }
     }
     if let Some(v) = d.get_item("drag_model")? {
@@ -253,16 +249,8 @@ fn resolve_bc_type(d: &Bound<'_, PyDict>) -> PyResult<(DragModel, String)> {
                 return Ok((dm, format!("{dm:?}")));
             }
             let s: String = v.extract()?;
-            let dm = if s.contains("G1") {
-                DragModel::G1
-            } else if s.contains("G8") {
-                DragModel::G8
-            } else if s.contains("G6") {
-                DragModel::G6
-            } else {
-                DragModel::G7
-            };
-            return Ok((dm, s));
+            let dm = parse_drag_model(&s)?;
+            return Ok((dm, format!("{dm:?}")));
         }
     }
     // The CLI's `--drag-model` default.
