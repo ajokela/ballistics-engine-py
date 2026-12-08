@@ -13,6 +13,7 @@ try:
     # Create ballistic inputs
     inputs = BallisticInputs(
         bc=0.505,
+        drag_model=DragModel.g7(),
         bullet_weight_grains=168,
         muzzle_velocity_fps=2650,
         bullet_diameter_inches=0.308,
@@ -21,7 +22,6 @@ try:
         zero_distance_yards=100,
         twist_rate_inches=11.25,
     )
-    inputs.drag_model = DragModel.g7()
 
     print(f"✓ Created BallisticInputs: {inputs}")
 

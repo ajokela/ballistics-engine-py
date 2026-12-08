@@ -10,6 +10,8 @@ test_bindings.py convention. Run via:
     python test_mba1295.py
 """
 import math
+
+import numpy as np
 import sys
 import traceback
 
@@ -21,6 +23,14 @@ from ballistics_engine import (
     WindConditions,
     auto_zero_inputs,
     calculate_atmosphere,
+    compute_spin_drift_advanced,
+    compute_stability_advanced,
+    compute_stability_coefficient,
+    derivatives,
+    fast_integrate,
+    get_projectile_shape,
+    monte_carlo_parallel,
+    transonic_correction,
     get_drag_coefficient,
     calculate_zero_angle,
     get_local_atmosphere,
@@ -828,6 +838,7 @@ def test_defaults_are_the_clis():
     print("test_defaults_are_the_clis")
     load = {
         "bc": 0.262,
+        "drag_model": "G1",
         "bullet_weight_grains": 175.0,
         "muzzle_velocity_fps": 2650.0,
         "bullet_diameter_inches": 0.308,
@@ -931,7 +942,7 @@ def test_drag_model_names():
         "GS": [-2.7507, -31.1606, -183.898, -613.2018],
         "RA4": [-2.619, -26.422, -127.574, -353.5384],
     }
-    load = {"bc": 0.4, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+    load = {"bc": 0.4, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
 
     def flown(bi):
@@ -947,9 +958,10 @@ def test_drag_model_names():
         check(f"dict bc_type={name.lower()!r} flies the CLI's {name}",
               all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
         bi = BallisticInputs(bc=0.4, bullet_weight_grains=175.0, muzzle_velocity_fps=2650.0,
-                             bullet_diameter_inches=0.308)
+                             bullet_diameter_inches=0.308, drag_model=getattr(DragModel, name.lower())())
         bi.muzzle_height_inches = 60.0
-        bi.drag_model = getattr(DragModel, name.lower())()
+        check(f"BallisticInputs(drag_model={name.lower()!r}) takes a name as well",
+              repr(BallisticInputs(bc=0.4, drag_model=name.lower()).drag_model) == name)
         got = flown(bi)
         check(f"DragModel.{name.lower()}() flies the CLI's {name}",
               all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
@@ -985,7 +997,7 @@ def test_powder_model_reads_the_flown_air_temperature():
     is 2.0004 / -14.8234 / -133.8741 in at 100 / 300 / 600 yd. The dict's own `temperature`
     (-20 C, 15 C, 35 C, absent) must make no difference. 1e-3 in, 1e-6 fps."""
     print("test_powder_model_reads_the_flown_air_temperature")
-    load = {"bc": 0.262, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+    load = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0,
             "use_powder_sensitivity": True}
     hot = AtmosphericConditions(temperature_f=95.0)
@@ -1017,6 +1029,352 @@ def test_powder_model_reads_the_flown_air_temperature():
     check("a colder flown atmosphere zeroes at a different angle", abs(cold - zs[0]) > 1e-6, f"{cold} {zs[0]}")
 
 
+def test_auto_zero_is_the_rifles_zero_on_a_level_range():
+    """The auto-zero solve drops the shot's slope, cant and Coriolis, as the CLI's
+    `trajectory --auto-zero 100` (it builds zero_inputs from scratch) and the browser do; the
+    flight then flies the full inputs at that angle. CLI numbers (`trajectory -v 2650 -b 0.262
+    -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact --auto-zero 100 -o json`,
+    cli052, empty HOME; bore 60 in): bullet height above the bore line in inches and lateral
+    offset at 100 / 300 / 600 yd. 1e-3 in. Only the Coriolis case moves from the old code; the
+    slope and cant cases are regression pins (the engine's solver already ignores both)."""
+    print("test_auto_zero_is_the_rifles_zero_on_a_level_range")
+    cases = {
+        "level": ({}, [2.0029, -15.7655, -145.0664], [0.0, 0.0, 0.0]),
+        "shooting angle 20": ({"shooting_angle_degrees": 20.0}, [2.1665, -13.984, -134.9413], [0.0, 0.0, 0.0]),
+        "cant 10": ({"cant_angle_degrees": 10.0}, [1.9617, -15.95, -145.4657], [0.4711, 2.108, 4.5633]),
+        "Coriolis lat 45 east": ({"enable_coriolis": True, "latitude": 45.0, "shot_direction": 90.0},
+                                 [2.0249, -15.5475, -144.0365], [0.022, 0.218, 1.0297]),
+    }
+    base = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
+    level_angle = None
+    for name, (extra, want_y, want_z) in cases.items():
+        d = dict(base, **extra)
+        r = TrajectorySolver(BallisticInputs.from_dict(d), auto_zero=True).solve()
+        got_y = [_y_at(r.points, x) - 60.0 for x in (100.0, 300.0, 600.0)]
+        got_z = [_y_at(r.points, x, "z") for x in (100.0, 300.0, 600.0)]
+        check(f"auto-zero {name}: height is the CLI's",
+              all(abs(g - w) < 1e-3 for g, w in zip(got_y, want_y)), f"{got_y} vs CLI {want_y}")
+        check(f"auto-zero {name}: lateral offset is the CLI's",
+              all(abs(g - w) < 1e-3 for g, w in zip(got_z, want_z)), f"{got_z} vs CLI {want_z}")
+        angle = auto_zero_inputs(d, 100.0)
+        if level_angle is None:
+            level_angle = angle
+        check(f"auto_zero_inputs {name} is the level-range zero", abs(angle - level_angle) < 1e-12,
+              f"{angle} vs {level_angle}")
+
+
+def test_strict_string_inputs():
+    """A string input the CLI refuses is refused here, with the CLI's wording."""
+    print("test_strict_string_inputs")
+    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308}
+    init = np.array([0.0, 0.0, 0.0, 800.0, 10.0, 0.0])
+    atm = np.array([0.0, 15.0, 1013.25, 1.0])
+    good = ("none", "logarithmic", "power_law", "ekman_spiral", "custom_layers")
+    for m in good:
+        BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=m))
+    check("the CLI's five wind shear models are accepted", True)
+    paths = {
+        "from_dict": lambda d: BallisticInputs.from_dict(d),
+        "calculate_zero_angle": lambda d: calculate_zero_angle(d, 100.0),
+        "auto_zero_inputs": lambda d: auto_zero_inputs(d, 100.0),
+        "fast_integrate": lambda d: fast_integrate(d, [], 300.0, 0.0, init, (0.0, 1.0), atm),
+        "run_monte_carlo": lambda d: run_monte_carlo(d, {"num_simulations": 2}),
+    }
+    for bad in ("powerlaw", "Power_Law", "exponential", "ekman", "bogus", "", "POWER_LAW"):
+        for how, call in paths.items():
+            try:
+                call(dict(load, enable_wind_shear=True, wind_shear_model=bad))
+                check(f"{how}: wind_shear_model={bad!r} is refused", False, "no exception")
+            except ValueError as e:
+                check(f"{how}: wind_shear_model={bad!r} is refused as the CLI's --wind-shear-model",
+                      "possible values: none, logarithmic, power_law, ekman_spiral, custom_layers" in str(e), str(e))
+
+    for good_shape in ("spitzer", "Round_Nose", "flat_base", "BOAT_TAIL"):
+        transonic_correction(0.95, 0.3, good_shape)
+    for fn, args in (
+        ("transonic_correction shape_str", lambda: transonic_correction(0.95, 0.3, "spitser")),
+        ("get_projectile_shape g_model", lambda: get_projectile_shape(0.308, 175.0, "G9")),
+        ("compute_stability_advanced bullet_type",
+         lambda: compute_stability_advanced(175.0, 2650.0, 10.0, 0.308, 1.2, 1.225, 288.15, "mach")),
+        ("monte_carlo_parallel param_names",
+         lambda: monte_carlo_parallel(dict(load), np.array([[2650.0], [2660.0]]), ["muzzle_velocty"])),
+        ("monte_carlo_parallel param_names/columns",
+         lambda: monte_carlo_parallel(dict(load), np.array([[2650.0], [2660.0]]), ["muzzle_velocity", "bc_value"])),
+    ):
+        try:
+            args()
+            check(f"{fn}: a typo is refused", False, "no exception")
+        except ValueError as e:
+            check(f"{fn}: a typo is refused", "possible values" in str(e) or "columns" in str(e), str(e))
+    check("get_projectile_shape reads g7 as G7 (the engine compares exactly)",
+          get_projectile_shape(0.308, 100.0, "g7") == get_projectile_shape(0.308, 100.0, "G7") == "boat_tail")
+    for t in ("match", "VLD", "hybrid", "hunting", "bthp"):
+        compute_stability_advanced(175.0, 2650.0, 10.0, 0.308, 1.2, 1.225, 288.15, t)
+    check("the stability bullet types are accepted", True)
+    try:
+        compute_spin_drift_advanced(2.0, 1.0, 600.0, 800.0, 3000.0, 0.00782, 0.0113, 1.225, True, "vld")
+        check("compute_spin_drift_advanced bullet_type is refused (it is never read)", False, "no exception")
+    except ValueError as e:
+        check("compute_spin_drift_advanced bullet_type is refused (it is never read)", "no effect" in str(e), str(e))
+    check("compute_spin_drift_advanced without bullet_type still runs",
+          compute_spin_drift_advanced(2.0, 1.0, 600.0, 800.0, 3000.0, 0.00782, 0.0113, 1.225, True) > 0.0)
+
+
+def test_inputs_are_not_silently_ignored():
+    """A dict key the solver used to drop is flown. CLI `trajectory ... --wind-speed 10
+    --wind-direction 90` has bore y -29.9051 / -173.3497 and lateral -14.4602 / -71.406 in at
+    300 / 600 yd (bore 60 in, 1e-3 in); `--temperature 95` has -29.352 / -165.1847 (the CLI's
+    pressure is 1013.25 hPa, the typed class default 29.92 inHg = 1013.2 hPa, so that pin is 0.01 in)."""
+    print("test_inputs_are_not_silently_ignored")
+    load = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
+    ten_mph_kmh = 10.0 * 1.609344
+    r = TrajectorySolver(BallisticInputs.from_dict(dict(load, wind_speed=ten_mph_kmh, wind_angle=90.0))).solve()
+    gy = [_y_at(r.points, x) - 60.0 for x in (300.0, 600.0)]
+    gz = [_y_at(r.points, x, "z") for x in (300.0, 600.0)]
+    check("a dict wind_speed / wind_angle is flown by TrajectorySolver (the CLI's crosswind)",
+          all(abs(a - b) < 1e-3 for a, b in zip(gy, [-29.9051, -173.3497]))
+          and all(abs(a - b) < 1e-3 for a, b in zip(gz, [-14.4602, -71.406])), f"{gy} {gz}")
+    r2 = TrajectorySolver(BallisticInputs.from_dict(load), wind=WindConditions(10.0, 90.0)).solve()
+    check("the dict wind equals the same WindConditions argument",
+          abs(_y_at(r.points, 600.0, "z") - _y_at(r2.points, 600.0, "z")) < 1e-9)
+    r3 = TrajectorySolver(BallisticInputs.from_dict(dict(load, wind_speed=99.0)), wind=WindConditions(10.0, 90.0)).solve()
+    check("an explicit wind argument wins over the dict's",
+          abs(_y_at(r3.points, 600.0, "z") - _y_at(r2.points, 600.0, "z")) < 1e-9)
+
+    r = TrajectorySolver(BallisticInputs.from_dict(dict(load, temperature=35.0))).solve()
+    gy = [_y_at(r.points, x) - 60.0 for x in (300.0, 600.0)]
+    check("a dict temperature is the air TrajectorySolver flies (CLI --temperature 95)",
+          all(abs(a - b) < 1e-2 for a, b in zip(gy, [-29.352, -165.1847])), f"{gy}")
+    typed = AtmosphericConditions(temperature_f=95.0, pressure_inhg=1013.25 / 33.8639)
+    r2 = TrajectorySolver(BallisticInputs.from_dict(load), atmosphere=typed).solve()
+    check("the dict temperature equals the same AtmosphericConditions argument",
+          abs(_y_at(r.points, 600.0) - _y_at(r2.points, 600.0)) < 1e-6)
+
+    # calculate_zero_angle: dict wind / air are read when the keyword is left out.
+    base = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308}
+    cold = calculate_zero_angle(dict(base, temperature=-20.0), 300.0)
+    check("calculate_zero_angle reads the dict temperature",
+          abs(cold - calculate_zero_angle(base, 300.0, temperature_f=-4.0)) < 1e-12
+          and abs(cold - calculate_zero_angle(base, 300.0)) > 1e-7)
+    head = calculate_zero_angle(dict(base, wind_speed=40.0, wind_angle=0.0), 300.0)
+    check("calculate_zero_angle reads the dict wind",
+          abs(head - calculate_zero_angle(base, 300.0, wind_speed_mph=40.0 / 1.609344, wind_direction_deg=0.0)) < 1e-12
+          and abs(head - calculate_zero_angle(base, 300.0)) > 1e-7)
+    check("a calculate_zero_angle keyword wins over the dict",
+          abs(calculate_zero_angle(dict(base, temperature=-20.0), 300.0, temperature_f=59.0)
+              - calculate_zero_angle(base, 300.0, temperature_f=59.0)) < 1e-12)
+
+    # fast_integrate and derivatives integrate from the state they are given and never apply the
+    # powder model: a dict that switches it on is refused, not flown without it.
+    init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
+    hot = np.array([0.0, 35.0, 1013.25, 1.0])
+    pw = dict(base, drag_model="G1", use_powder_sensitivity=True)
+    for name, call in (
+        ("fast_integrate", lambda: fast_integrate(pw, [], 300.0, 0.0, np.array(init), (0.0, 1.0), hot)),
+        ("derivatives", lambda: derivatives(0.0, np.array([100.0, 2.0, 1.0, 700.0, 5.0, 1.0]), pw, [], hot, 0.3, 300.0, 0.0)),
+    ):
+        try:
+            call()
+            check(f"{name} refuses use_powder_sensitivity (it never applies the model)", False, "no exception")
+        except ValueError as e:
+            check(f"{name} refuses use_powder_sensitivity (it never applies the model)",
+                  "never applies the powder model" in str(e), str(e))
+    fast_integrate(dict(base, drag_model="G1", use_powder_sensitivity=False), [], 300.0, 0.0,
+                   np.array(init), (0.0, 1.0), hot)
+    check("fast_integrate runs with the powder model off", True)
+
+
+def test_unknown_dict_keys_warn():
+    """A key nothing reads is a UserWarning that names it, and the nearest valid key when one is
+    within edit distance 2; it never raises (callers may send extra keys on purpose)."""
+    print("test_unknown_dict_keys_warn")
+    import warnings
+    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308}
+
+    def caught(fn):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            fn()
+        return [str(x.message) for x in w if issubclass(x.category, UserWarning)]
+
+    msgs = caught(lambda: BallisticInputs.from_dict(dict(load, muzzle_velocty=2700.0)))
+    check("a misspelled key warns, naming it and the nearest valid key",
+          len(msgs) == 1 and "'muzzle_velocty'" in msgs[0] and "did you mean 'muzzle_velocity'?" in msgs[0], f"{msgs}")
+    msgs = caught(lambda: BallisticInputs.from_dict(dict(load, my_own_note="x")))
+    check("a key with no near neighbour warns without a suggestion",
+          len(msgs) == 1 and "'my_own_note'" in msgs[0] and "did you mean" not in msgs[0], f"{msgs}")
+    msgs = caught(lambda: BallisticInputs.from_dict(dict(load, sight_height_inchs=3.0, wind_spede=5.0)))
+    check("each unknown key gets its own warning", len(msgs) == 2, f"{msgs}")
+    check("valid keys, aliases and the presence markers do not warn",
+          caught(lambda: BallisticInputs.from_dict(dict(load, bc_value=0.3, temperature=10.0,
+                                                        temperature_supplied=True, sight_height_inches=2.0))) == [])
+    init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
+    atm = np.array([0.0, 15.0, 1013.25, 1.0])
+    typo = dict(load, muzzle_velocty=2700.0)
+    for name, fn in (
+        ("calculate_zero_angle", lambda: calculate_zero_angle(typo, 100.0)),
+        ("auto_zero_inputs", lambda: auto_zero_inputs(typo, 100.0)),
+        ("fast_integrate", lambda: fast_integrate(typo, [], 300.0, 0.0, init, (0.0, 1.0), atm)),
+        ("derivatives", lambda: derivatives(0.0, np.array([100.0, 2.0, 1.0, 700.0, 5.0, 1.0]), typo, [], atm, 0.5, 300.0, 0.0)),
+        ("compute_stability_coefficient", lambda: compute_stability_coefficient(typo, atm)),
+        ("run_monte_carlo", lambda: run_monte_carlo(typo, {"num_simulations": 2})),
+        ("monte_carlo_parallel", lambda: monte_carlo_parallel(typo, np.array([[2650.0], [2660.0]]), ["muzzle_velocity"])),
+    ):
+        msgs = caught(fn)
+        check(f"{name} warns about a misspelled inputs key",
+              any("'muzzle_velocty'" in m and "'muzzle_velocity'" in m for m in msgs), f"{msgs}")
+    msgs = caught(lambda: run_monte_carlo(dict(load), {"num_simulations": 2, "velocity_std_dv": 1.0}))
+    check("run_monte_carlo warns about a misspelled params key",
+          any("'velocity_std_dv'" in m and "'velocity_std_dev'" in m for m in msgs), f"{msgs}")
+
+
+def test_a_bc_needs_its_drag_model():
+    """A BC is never flown without the drag model it was published for (owner's rule, 0.52.0).
+    A BC without a model is refused on every entry point that takes one; with a model it flies
+    the numbers it did before (G7 zero 1.2756347656250004 mrad at 100 yd for this load, G1
+    1.3092041015625002 = the CLI's `zero`); with neither it is the default pair, BC 0.5 on G1."""
+    print("test_a_bc_needs_its_drag_model")
+    import json
+    from ballistics_engine import bridge_call
+
+    shape = {"bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+             "bullet_diameter_inches": 0.308}
+
+    def refused(label, call):
+        try:
+            call()
+            check(f"{label}: a BC without a drag model is refused", False, "no exception")
+        except ValueError as e:
+            m = str(e)
+            check(f"{label}: a BC without a drag model is refused with the message",
+                  "was given without drag_model" in m and "a BC means nothing without the drag model it was published for" in m
+                  and "g1, g2, g5, g6, g7, g8, gi, gs or ra4" in m, m)
+
+    # Constructor
+    refused("BallisticInputs(bc=...)", lambda: BallisticInputs(bc=0.262, **shape))
+    refused("BallisticInputs(bc=0.0...)", lambda: BallisticInputs(bc=0.0, **shape))
+    g7 = BallisticInputs(bc=0.262, drag_model="g7", **shape)
+    check("BallisticInputs(bc, drag_model='g7') is G7", repr(g7.drag_model) == "G7" and g7.bc == 0.262)
+    check("BallisticInputs(bc, drag_model=DragModel.g7()) is G7",
+          repr(BallisticInputs(bc=0.262, drag_model=DragModel.g7(), **shape).drag_model) == "G7")
+    dflt = BallisticInputs(**shape)
+    check("BallisticInputs() with no BC and no model is the default pair 0.5 / G1",
+          dflt.bc == 0.5 and repr(dflt.drag_model) == "G1")
+    only = BallisticInputs(drag_model="G7", **shape)
+    check("a drag model without a BC is the default BC on that model", only.bc == 0.5 and repr(only.drag_model) == "G7")
+    g7.bc = 0.3
+    check("setting `bc` keeps the object's drag model", g7.bc == 0.3 and repr(g7.drag_model) == "G7")
+    try:
+        BallisticInputs(bc=0.3, drag_model="G12", **shape)
+        check("a bad drag_model name in the constructor is refused", False, "no exception")
+    except ValueError:
+        check("a bad drag_model name in the constructor is refused", True)
+    try:
+        BallisticInputs(bc=0.3, drag_model=7, **shape)
+        check("a non-name drag_model is a TypeError", False, "no exception")
+    except TypeError:
+        check("a non-name drag_model is a TypeError", True)
+
+    # Dict path and every dict function
+    init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
+    atm = np.array([0.0, 15.0, 1013.25, 1.0])
+    state = np.array([100.0, 2.0, 1.0, 700.0, 5.0, 1.0])
+    fns = {
+        "from_dict": lambda d: BallisticInputs.from_dict(d),
+        "calculate_zero_angle": lambda d: calculate_zero_angle(d, 100.0),
+        "auto_zero_inputs": lambda d: auto_zero_inputs(d, 100.0),
+        "fast_integrate": lambda d: fast_integrate(d, [], 300.0, 0.0, init, (0.0, 1.0), atm),
+        "compute_stability_coefficient": lambda d: compute_stability_coefficient(d, atm),
+        "run_monte_carlo": lambda d: run_monte_carlo(d, {"num_simulations": 2}),
+        "monte_carlo_parallel": lambda d: monte_carlo_parallel(d, np.array([[2650.0], [2660.0]]), ["muzzle_velocity"]),
+        "derivatives": lambda d: derivatives(0.0, state, d, [], atm, 0.3, 300.0, 0.0),
+    }
+    for name, fn in fns.items():
+        for key in ("bc", "bc_value"):
+            bare = dict(shape)
+            bare[key] = 0.262
+            if name == "derivatives":
+                continue
+            refused(f"{name} dict {key!r}", lambda f=fn, b=bare: f(b))
+        for model_key in ("drag_model", "bc_type"):
+            fn(dict(shape, bc=0.262, **{model_key: "G7"}))
+        check(f"{name}: a BC with its drag model runs (drag_model or bc_type)", True)
+        if name != "derivatives":
+            fn(dict(shape))
+            check(f"{name}: neither a BC nor a model is the default pair", True)
+    refused("derivatives bc_used without a model in the dict", lambda: derivatives(0.0, state, dict(shape), [], atm, 0.3, 300.0, 0.0))
+    refused("from_dict bc_segments", lambda: BallisticInputs.from_dict(dict(shape, bc_segments=[[2.0, 0.4], [1.0, 0.3]])))
+    refused("from_dict bc_segments_data", lambda: BallisticInputs.from_dict(
+        dict(shape, bc_segments_data=[{"velocity_min": 0.0, "velocity_max": 4000.0, "bc_value": 0.3}])))
+    BallisticInputs.from_dict(dict(shape, bc_segments=[[2.0, 0.4], [1.0, 0.3]], drag_model="G7"))
+    check("bc_segments with a drag model run", True)
+    refused("monte_carlo_parallel sampled bc_value",
+            lambda: monte_carlo_parallel(dict(shape), np.array([[0.26], [0.27]]), ["bc_value"]))
+    monte_carlo_parallel(dict(shape, drag_model="G7"), np.array([[0.26], [0.27]]), ["bc_value"])
+    check("monte_carlo_parallel sampled bc_value with a drag model runs", True)
+
+    # Numbers with a model are the numbers they were.
+    z7 = calculate_zero_angle(dict(shape, bc=0.262, drag_model="G7"), 100.0)
+    z1 = calculate_zero_angle(dict(shape, bc=0.262, drag_model="G1"), 100.0)
+    check("a G7 BC zeroes at 1.2756347656250004 mrad", abs(z7 - 1.2756347656250004e-3) < 1e-9, f"{z7 * 1e3}")
+    check("a G1 BC zeroes at the CLI's 1.3092041015625002 mrad", abs(z1 - 1.3092041015625002e-3) < 1e-9, f"{z1 * 1e3}")
+
+    # bridge_call: refused before the engine's G7 default, as a failure envelope.
+    req = {"schema_version": 1,
+           "projectile": {"mass_kg": 0.01134, "diameter_m": 0.00782, "ballistic_coefficient": 0.243},
+           "rifle": {"muzzle_velocity_mps": 823.0, "sight_height_m": 0.05},
+           "shot": {"max_range_m": 600.0}, "atmosphere": {}, "wind": {}, "solver": {}, "effects": {},
+           "sampling": {"interval_m": 100.0}}
+    out = json.loads(bridge_call(json.dumps({"api_version": 1, "command": "solve", "request": req})))
+    check("bridge_call solve with a BC and no drag model is a failure envelope",
+          out["ok"] is False and "was given without drag_model" in out["error"]["message"]
+          and out["error"]["path"] == "$.request.projectile.drag_model", f"{out}")
+    req["projectile"]["drag_model"] = "G7"
+    out = json.loads(bridge_call(json.dumps({"api_version": 1, "command": "solve", "request": req})))
+    check("bridge_call solve with a BC and a drag model runs", out["ok"] is True, f"{out}")
+    card = {"units": "imperial", "muzzle_velocity": 2650.0, "ballistic_coefficient": 0.262, "mass": 175.0,
+            "diameter": 0.308, "zero_distance": 100.0}
+    out = json.loads(bridge_call(json.dumps({"api_version": 1, "command": "card.range_table", "request": card})))
+    check("bridge_call card.range_table with a BC and no drag model is refused before the engine's G7 default",
+          out["ok"] is False and "was given without drag_model" in out["error"]["message"], f"{out}")
+    out = json.loads(bridge_call(json.dumps({"api_version": 1, "command": "card.range_table",
+                                             "request": dict(card, drag_model="g7")})))
+    check("bridge_call card.range_table with a BC and a drag model gets past the BC check",
+          "was given without drag_model" not in json.dumps(out.get("error", {})), f"{out}")
+
+
+def test_inputs_nothing_reads_are_refused():
+    """A key that asks for something no solver here does is refused, not dropped: the form
+    factor (MBA-1184), the cluster BC (only the CLI applies it), and a caliber / weight that
+    contradicts the diameter / mass the engine actually reads."""
+    print("test_inputs_nothing_reads_are_refused")
+    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308}
+    for extra, needle in (
+        ({"use_form_factor": True}, "use_form_factor has no effect"),
+        ({"use_cluster_bc": True}, "no effect in this binding"),
+        ({"bullet_cluster": 3}, "no effect in this binding"),
+        ({"caliber_inches": 0.5}, "conflicts with bullet_diameter"),
+        ({"weight_grains": 120.0}, "conflicts with bullet_mass"),
+    ):
+        for how, call in (("from_dict", lambda d: BallisticInputs.from_dict(d)),
+                          ("calculate_zero_angle", lambda d: calculate_zero_angle(d, 100.0)),
+                          ("run_monte_carlo", lambda d: run_monte_carlo(d, {"num_simulations": 2}))):
+            try:
+                call(dict(load, **extra))
+                check(f"{how}: {extra} is refused", False, "no exception")
+            except ValueError as e:
+                check(f"{how}: {extra} is refused", needle in str(e), str(e))
+    BallisticInputs.from_dict(dict(load, use_form_factor=False, use_cluster_bc=False,
+                                   caliber_inches=0.308, weight_grains=175.0))
+    check("the same keys left false, or equal to the diameter and mass, are accepted", True)
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -1040,6 +1398,12 @@ def main():
         test_defaults_are_the_clis,
         test_drag_model_names,
         test_powder_model_reads_the_flown_air_temperature,
+        test_auto_zero_is_the_rifles_zero_on_a_level_range,
+        test_strict_string_inputs,
+        test_inputs_are_not_silently_ignored,
+        test_unknown_dict_keys_warn,
+        test_a_bc_needs_its_drag_model,
+        test_inputs_nothing_reads_are_refused,
     ]
     for t in tests:
         try:

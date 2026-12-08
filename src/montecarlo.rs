@@ -46,6 +46,13 @@ fn field_value(r: &TrajectoryOutput, f: &str) -> f64 {
     }
 }
 
+/// The names `monte_carlo_parallel`'s `param_names` may carry (what `apply_parameter` sets).
+const PARAMETER_NAMES: [&str; 15] = [
+    "bc_value", "bullet_mass", "muzzle_velocity", "wind_speed", "wind_angle", "target_distance",
+    "muzzle_angle", "altitude", "temperature", "pressure", "humidity", "latitude", "twist_rate",
+    "bullet_length", "bullet_diameter",
+];
+
 /// Set an absolute parameter value on the inputs (matches ballistics_rust).
 fn apply_parameter(inp: &mut RustBallisticInputs, name: &str, value: f64) {
     match name {
@@ -64,7 +71,7 @@ fn apply_parameter(inp: &mut RustBallisticInputs, name: &str, value: f64) {
         "twist_rate" => inp.twist_rate = value,
         "bullet_length" => inp.bullet_length = value,
         "bullet_diameter" => inp.bullet_diameter = value,
-        _ => {} // ignore unknown
+        _ => {} // names are validated against PARAMETER_NAMES before any sample runs
     }
 }
 
@@ -272,11 +279,28 @@ pub fn monte_carlo_parallel<'py>(
         None => None,
     };
 
+    for name in &param_names {
+        if !PARAMETER_NAMES.contains(&name.as_str()) {
+            return Err(PyValueError::new_err(format!(
+                "invalid value '{name}' in 'param_names' [possible values: {}]",
+                PARAMETER_NAMES.join(", ")
+            )));
+        }
+    }
+    if param_names.iter().any(|n| n == "bc_value") && !crate::inputs::dict_names_drag_model(base_inputs)? {
+        return Err(crate::inputs::bc_without_model_error("bc_value", "(sampled in param_samples)", "drag_model"));
+    }
     let base = crate::fast::ballistic_inputs_from_dict(base_inputs)?;
     let presence = crate::inputs::station_presence_from_dict(base_inputs, &param_names)?;
     let samples = param_samples.as_array();
     let n_samples = samples.shape()[0];
     let n_params = samples.shape()[1];
+    if n_params != param_names.len() {
+        return Err(PyValueError::new_err(format!(
+            "param_samples has {n_params} columns but param_names has {} names",
+            param_names.len()
+        )));
+    }
 
     // Materialize sample rows (owned, Send) for the parallel closure.
     let rows: Vec<Vec<f64>> = (0..n_samples)
@@ -489,6 +513,16 @@ pub fn run_monte_carlo<'py>(
         vertical_speed: 0.0,
     });
 
+    crate::inputs::warn_unknown_keys(
+        py,
+        params,
+        "run_monte_carlo params",
+        &[
+            "num_simulations", "velocity_std_dev", "angle_std_dev", "bc_std_dev",
+            "wind_speed_std_dev", "target_distance", "base_wind_speed", "base_wind_direction",
+            "azimuth_std_dev", "wind_direction_std_dev",
+        ],
+    )?;
     let g = |k: &str, d: f64| -> PyResult<f64> {
         Ok(match params.get_item(k)? {
             Some(v) if !v.is_none() => v.extract()?,

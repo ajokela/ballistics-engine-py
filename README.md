@@ -4,16 +4,52 @@ High-performance ballistics trajectory engine with professional physics modeling
 
 ## Updating from 0.51.1
 
-A value you leave out now gives the CLI's answer for the same load wherever the two differed.
-The examples fly a 175 gr, 0.308 in bullet (BC 0.262) at 2650 fps and give only those four
-numbers; everything else is left out. "Bore y" is the height in inches relative to the muzzle.
-Calls that pass the input explicitly do not change.
+A value you leave out now gives the CLI's answer for the same load wherever the two differed,
+and an input the binding used to accept and drop is now flown or refused. The examples fly a
+175 gr, 0.308 in bullet (BC 0.262) at 2650 fps; where a drag model is named it is named, and
+everything else is left out. "Bore y" is the height in inches relative to the muzzle. Calls that
+pass the input explicitly do not change.
+
+**A BC always comes with its drag model.** In 0.51 a BC passed without a drag model flew as G7.
+This release's CLI-matching default would have flown it as G1 without a word (the 0.262 load
+drops 173 in at 600 yd on G1 and 120 in on G7), so a BC with no drag model is refused instead:
+`BallisticInputs(bc=0.262)`, a dict with `bc` / `bc_value` / `bc_segments` / `bc_segments_data` and no
+`drag_model` or `bc_type`, a sampled `bc_value` in `monte_carlo_parallel`, the `bc_used` of
+`derivatives`, and a `bridge_call` request with a `ballistic_coefficient` and no `drag_model`
+(a failure envelope, as every bridge failure is) all say `bc 0.262 was given without drag_model;
+a BC means nothing without the drag model it was published for, so pass drag_model (g1, g2, g5, g6,
+g7, g8, gi, gs or ra4).` Pass `BallisticInputs(bc=0.262, drag_model="G7")`. Giving neither a BC nor a
+model is the default pair, BC 0.5 on G1, and the CLI is unchanged (`-b` without `--drag-model`
+is still G1). Setting `inputs.bc = x` on an existing object keeps its model.
 
 **What moves.**
-- **Drag model: G1.** `BallisticInputs(...)` and `BallisticInputs.from_dict(...)` flew G7 when
-  you left `drag_model` out; they now fly G1, as the CLI's `--drag-model`. Level-bore bore y at
-  300 / 600 / 900 yd was -25.6086 / -119.8705 / -323.1793 and is now -29.9065 / -173.3692 /
-  -568.9927. A G7 BC needs `drag_model="G7"` (or `inputs.drag_model = DragModel.g7()`).
+- **Auto-zero is the rifle's zero on a level range.** `TrajectorySolver(auto_zero=True)` and
+  `auto_zero_inputs` zeroed with the shot's full inputs; the CLI's `trajectory --auto-zero` and the
+  browser solve the zero with the slope, cant and Coriolis stripped, then fly the full inputs at that
+  angle. They now do the same (`shooting_angle`, `cant_angle`, `enable_coriolis`, `latitude`
+  and `shot_direction` are left out of the zero solve only). A Coriolis shot (latitude 45, shot direction
+  90, G1 load, 100 yd zero) zeroes at 1.303100 mrad before and 1.309204 now, and its bullet height
+  above the bore at 300 / 600 yd goes from -15.6134 / -144.1683 in to -15.5475 / -144.0365, the CLI's.
+  A shooting angle of 20 degrees and a 10 degree cant flew the CLI's numbers already and are unchanged.
+- **Dict wind and air reach the solver.** `BallisticInputs.from_dict` took `wind_speed`, `wind_angle`,
+  `temperature`, `pressure`, `humidity` and `altitude` and a `TrajectorySolver` dropped them
+  (it flew the `wind` and `atmosphere` arguments, or none). It now flies the dict's when the argument
+  is left out; an argument still wins. A 10 mph (16.09344 km/h) wind from 90 degrees was 0.0 / 0.0 in
+  of drift at 300 / 600 yd and is -14.4602 / -71.406 in, the CLI's; 35 degC air moved bore y at 300 / 600 yd
+  from -29.905 / -173.3483 to -29.3523 / -165.1898 (CLI -29.352 / -165.1847; its pressure is 1013.25
+  hPa). `calculate_zero_angle` likewise reads the dict when its keyword is left out: for the G1 load at 300
+  yd the zero was 2.954102 mrad whatever the dict said, and is 3.060150 for `temperature=-20` and 2.973938 for a
+  40 km/h headwind (`wind_speed=40, wind_angle=0`).
+- **Strings are parsed as the CLI parses them.** `wind_shear_model` takes the CLI's five values
+  (`none`, `logarithmic`, `power_law`, `ekman_spiral`, `custom_layers`; lowercase, as clap accepts them); anything
+  else used to fly the power law. `transonic_correction`'s `shape_str`, `get_projectile_shape`'s `g_model`
+  (it compared to "G7" exactly, so "g7" read as another model), `compute_stability_advanced`'s `bullet_type`
+  (the engine read any other string as the generic bullet) and `monte_carlo_parallel`'s `param_names`
+  (an unknown name was dropped) are validated the same way.
+- **Unknown dict keys warn.** A key none of the dict functions read is a `UserWarning` that names it and, when a valid
+  key is within edit distance 2, the nearest one: `inputs dict: unknown key 'muzzle_velocty' is not read;
+  did you mean 'muzzle_velocity'?`. `run_monte_carlo`'s `params` do the same. It never raises, so extra keys
+  sent on purpose still work (filter the warning if you do).
 - **Sight height: 2 in.** `sight_height_inches` left out is 2.0, as the CLI's `zero` and
   `trajectory --auto-zero`; it was 1.5. The 100 yd zero (G1, `calculate_zero_angle` and
   `auto_zero_inputs`) was 1.168823 mrad and is 1.309204 mrad, the CLI's `ballistics zero`.
@@ -83,23 +119,31 @@ shot from 60 in ends at 400.88 yd in the CLI. The Monte Carlo spreads
 (`run_monte_carlo`'s `params`), the bullet and velocity the CLI requires (`bc` 0.5,
 168 gr, 2650 fps, 0.308 in, `zero_distance_yards` 100) and the unit conventions stay.
 
-**Newly erroring calls.** Only drag-model strings, by kind. All raise `ValueError` worded as the
-CLI's refusal of a bad `--drag-model` (`invalid drag model 'x' [possible values: g1, g2, g5, g6,
-g7, g8, gi, gs, ra4]`), from `from_dict`, every dict function, `DragModel.from_name` and
-`get_drag_coefficient`:
-- Unknown names, which used to fly G7 without a word in the dict's `drag_model`: "G3", "G4",
-  a typo, an empty string.
-- Substring forms, which used to match by containing "G1", "G6", "G7" or "G8": "G12" (was G1),
-  "xG7" (was G7), "G7 " with a trailing space, "G1G7". Write the bare name.
-- `bc_type` and `get_drag_coefficient` already refused unknown names; they now accept the nine
-  names and refuse the same strings with the new wording (the message used to begin "Invalid
-  BC type" / "Invalid drag model" and list four models).
+**Newly erroring calls.** All `ValueError` unless noted, each with a message that names the value and
+what is accepted.
+- **A BC without its drag model** (above): `BallisticInputs(bc=...)`, a dict with a BC key and no
+  `drag_model` / `bc_type` (`from_dict` and every dict function), `monte_carlo_parallel` with a sampled
+  `bc_value`, `derivatives` (its `bc_used` needs `drag_model` in the dict), and `bridge_call` (as an
+  `{"ok": false}` envelope with `error.code` `invalid_value` and the path of the missing field).
+- **Drag-model strings:** unknown names that flew G7 ("G3", a typo, ""), and substring forms ("G12" was G1,
+  "xG7", "G7 ", "G1G7"). Message `invalid drag model 'x' [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]`.
+- **Wind shear model:** anything but the CLI's five lowercase names, including "Power_Law", "powerlaw",
+  "exponential" and "ekman", which flew the power law or Ekman spiral. `invalid value 'x' for
+  'wind_shear_model' [possible values: none, logarithmic, power_law, ekman_spiral, custom_layers]`.
+- **Other strings:** an unknown `shape_str` or `g_model` (was Spitzer or not-G7), an unknown stability `bullet_type`
+  (was the generic bullet), an unknown or mismatched `param_names` entry in `monte_carlo_parallel` (was
+  dropped; also a different number of names and columns), and any `bullet_type` passed to
+  `compute_spin_drift_advanced` (the engine never reads it; leave it out).
+- **Inputs nothing reads:** `use_form_factor=True`, `use_cluster_bc=True` or a `bullet_cluster` (only the CLI
+  applies the cluster BC), a `caliber_inches` or `weight_grains` that contradicts the diameter or mass, and
+  `use_powder_sensitivity=True` in `fast_integrate` or `derivatives` (they integrate from the state you give
+  and never apply the powder model; put the adjusted velocity in the state).
 
-Nothing else raises where 0.51.1 did not: a sweep of 500 loads (velocity 0 to 4500 fps, mass 0 to
-750 gr, diameter 0 to 1 in, BC 0 to 1.2) through `TrajectorySolver` from the class and the dict,
-`calculate_zero_angle`, `auto_zero_inputs`, spin drift and the powder model, six calls each,
-raised exactly where 0.51.1 raised and nowhere else. `BallisticInputs(...)` now also accepts
-`None` for `bullet_length_inches` and `twist_rate_inches`.
+Nothing else raises where 0.51.1 did not: a sweep of 500 loads (velocity 0 to 4500 fps, mass 0 to 750 gr,
+diameter 0 to 1 in, BC 0 to 1.2, each with `drag_model="G7"`) through `TrajectorySolver` from the class and the
+dict, `calculate_zero_angle`, `auto_zero_inputs`, spin drift and the powder model, six calls each, succeeded
+and failed on exactly the cases 0.51.1 did. `BallisticInputs(...)` also accepts `None` for
+`bullet_length_inches` and `twist_rate_inches`.
 
 ## Updating from 0.51.0
 
@@ -158,7 +202,8 @@ from ballistics_engine import BallisticInputs, TrajectorySolver, WindConditions,
 
 # Create ballistic inputs (all imperial units)
 inputs = BallisticInputs(
-    bc=0.505,                        # G7 BC
+    bc=0.505,                        # G7 BC: a BC always comes with its drag model
+    drag_model=DragModel.g7(),       # or "G7"
     bullet_weight_grains=168,        # grains
     muzzle_velocity_fps=2650,        # feet per second
     bullet_diameter_inches=0.308,    # inches
@@ -167,7 +212,6 @@ inputs = BallisticInputs(
     zero_distance_yards=100,         # yards
     twist_rate_inches=11.25,         # inches per turn
 )
-inputs.drag_model = DragModel.g7()  # Use G7 drag model
 
 # Create wind conditions (optional)
 wind = WindConditions(
@@ -215,7 +259,7 @@ marked.
 
 | Input | Default here | CLI |
 |---|---|---|
-| Drag model (`BallisticInputs`, dict `drag_model`) | G1 | G1 |
+| Drag model (`BallisticInputs`, dict `drag_model`) | none: a BC needs one; with no BC at all, G1 | G1 (`-b` alone) |
 | Sight height (`BallisticInputs`, dict) | 2.0 in | 2 in |
 | Twist, bullet length (`BallisticInputs` `None`, dict key left out) | the engine's estimates for the bullet | the same estimates |
 | Integrator (`use_rk4`, `use_adaptive_rk45`; dict and class) | RK4 on, adaptive RK45 on | the same |
@@ -258,7 +302,8 @@ All conversions to metric (used internally by the Rust engine) are handled autom
 Main input parameters for trajectory calculation.
 
 **Parameters:**
-- `bc` (float): Ballistic coefficient (default 0.5)
+- `bc` (float): Ballistic coefficient. It needs `drag_model` with it: a `bc` without one raises `ValueError`. Leave both out for the default pair, 0.5 on G1. Setting `inputs.bc` later keeps the object's model.
+- `drag_model` (`DragModel` or name, any case): the model `bc` was published for (g1, g2, g5, g6, g7, g8, gi, gs or ra4)
 - `bullet_weight_grains` (float): Bullet mass in grains (default 168)
 - `muzzle_velocity_fps` (float): Muzzle velocity in fps (default 2650)
 - `bullet_diameter_inches` (float): Bullet diameter in inches (default 0.308)
@@ -385,7 +430,7 @@ Drag model selection.
 - `DragModel.g2()`, `g5()`, `g6()`, `gi()`, `gs()`, `ra4()`: the engine's other reference models
 - `DragModel.from_name(name)`: any of the nine by name, in any case; anything else is a `ValueError`
 
-A `BallisticInputs` has the G1 drag model until you set `drag_model` (the CLI's `--drag-model` default).
+A BC is never flown without its drag model: `BallisticInputs(bc=..., drag_model=...)` takes both, and `bc` alone raises. With no BC at all the object is the default pair, 0.5 on G1.
 The dict's `drag_model` / `bc_type` take the same nine names, in any case.
 
 ### `bridge_call(request_json: str) -> str`

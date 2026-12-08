@@ -23,9 +23,20 @@ pub fn transonic_correction(
     shape_str: Option<&str>,
     include_wave_drag: Option<bool>,
 ) -> PyResult<f64> {
-    let shape = shape_str
-        .map(ProjectileShape::from_str)
-        .unwrap_or(ProjectileShape::Spitzer);
+    let shape = match shape_str {
+        None => ProjectileShape::Spitzer,
+        Some(name) => match name.to_lowercase().as_str() {
+            "spitzer" => ProjectileShape::Spitzer,
+            "round_nose" => ProjectileShape::RoundNose,
+            "flat_base" => ProjectileShape::FlatBase,
+            "boat_tail" => ProjectileShape::BoatTail,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "invalid value '{name}' for 'shape_str' [possible values: spitzer, round_nose, flat_base, boat_tail]"
+                )))
+            }
+        },
+    };
     Ok(engine_transonic_correction(
         mach,
         base_cd,
@@ -38,7 +49,10 @@ pub fn transonic_correction(
 /// returns one of spitzer / round_nose / flat_base / boat_tail.
 #[pyfunction]
 pub fn get_projectile_shape(caliber: f64, weight_grains: f64, g_model: &str) -> PyResult<String> {
-    let shape = engine_get_projectile_shape(caliber, weight_grains, g_model);
+    // The engine compares `g_model` to "G7" exactly, so "g7" would silently read as another
+    // model; parse the name as every other drag-model argument is, then hand it over canonical.
+    let canonical = format!("{:?}", crate::inputs::parse_drag_model(g_model)?);
+    let shape = engine_get_projectile_shape(caliber, weight_grains, &canonical);
     Ok(match shape {
         ProjectileShape::Spitzer => "spitzer",
         ProjectileShape::RoundNose => "round_nose",
@@ -46,6 +60,21 @@ pub fn get_projectile_shape(caliber: f64, weight_grains: f64, g_model: &str) -> 
         ProjectileShape::BoatTail => "boat_tail",
     }
     .to_string())
+}
+
+/// The bullet types the engine's stability model has coefficients for (case-insensitive); it
+/// reads any other string as the generic bullet.
+const STABILITY_BULLET_TYPES: [&str; 6] = ["match", "bthp", "vld", "very_low_drag", "hybrid", "hunting"];
+
+fn check_stability_bullet_type(bullet_type: &str) -> PyResult<()> {
+    if STABILITY_BULLET_TYPES.contains(&bullet_type.to_lowercase().as_str()) {
+        Ok(())
+    } else {
+        Err(PyValueError::new_err(format!(
+            "invalid value '{bullet_type}' for 'bullet_type' [possible values: {}]",
+            STABILITY_BULLET_TYPES.join(", ")
+        )))
+    }
 }
 
 /// Advanced gyroscopic stability factor (Sg) with full explicit parameters.
@@ -64,6 +93,7 @@ pub fn compute_stability_advanced(
     has_boat_tail: bool,
     has_plastic_tip: bool,
 ) -> PyResult<f64> {
+    check_stability_bullet_type(bullet_type)?;
     Ok(calculate_advanced_stability(
         mass_grains,
         velocity_fps,
@@ -80,7 +110,7 @@ pub fn compute_stability_advanced(
 
 /// Advanced spin drift (meters) with full explicit parameters.
 #[pyfunction]
-#[pyo3(signature = (stability_factor, time_of_flight_s, velocity_mps, muzzle_velocity_mps, spin_rate_rad_s, caliber_m, mass_kg, air_density_kg_m3, is_right_twist, bullet_type="match"))]
+#[pyo3(signature = (stability_factor, time_of_flight_s, velocity_mps, muzzle_velocity_mps, spin_rate_rad_s, caliber_m, mass_kg, air_density_kg_m3, is_right_twist, bullet_type=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_spin_drift_advanced(
     stability_factor: f64,
@@ -92,8 +122,16 @@ pub fn compute_spin_drift_advanced(
     mass_kg: f64,
     air_density_kg_m3: f64,
     is_right_twist: bool,
-    bullet_type: &str,
+    bullet_type: Option<&str>,
 ) -> PyResult<f64> {
+    // The engine's spin drift is the Litz formula of the stability factor, the time of flight
+    // and the twist direction; it never reads a bullet type. A value is refused instead of
+    // being dropped without a word.
+    if let Some(t) = bullet_type {
+        return Err(PyValueError::new_err(format!(
+            "bullet_type='{t}' has no effect: the spin drift model does not read a bullet type; leave it out"
+        )));
+    }
     Ok(calculate_advanced_spin_drift(
         stability_factor,
         time_of_flight_s,
@@ -104,7 +142,7 @@ pub fn compute_spin_drift_advanced(
         mass_kg,
         air_density_kg_m3,
         is_right_twist,
-        bullet_type,
+        "match",
     ))
 }
 

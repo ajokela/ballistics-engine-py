@@ -22,7 +22,7 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use pyo3::prelude::*;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::types::PyDict;
 use ::ballistics_engine::{
     DragModel, BallisticInputs as RustBallisticInputs,
@@ -376,25 +376,36 @@ impl PyTrajectoryResult {
 /// `inner`, so `inputs.bc = 0.6` and `BallisticInputs.from_dict({"bc": 0.6, ...})` write
 /// the same field and can never desync.
 ///
-/// Defaults of the constructor, each the CLI's (`ballistics trajectory`) where the CLI has one:
-/// G1 drag model (`drag_model`), `sight_height_inches` 2.0, adaptive RK45, no form factor, a
+/// A BC is never flown without the drag model it was published for: `bc` given without
+/// `drag_model` (a `DragModel` or a name) raises `ValueError`; neither given is the default
+/// pair, BC 0.5 on G1 (the CLI's `-b` without `--drag-model` is G1 too, but the CLI is not
+/// changed by this rule). Defaults of the constructor, each the CLI's (`ballistics
+/// trajectory`) where the CLI has one: `sight_height_inches` 2.0, adaptive RK45, no form factor, a
 /// level bore, and a `twist_rate_inches` / `bullet_length_inches` left out are the engine's
 /// Miller-inverse twist and mass-based length for this bullet and velocity (as the CLI's when
 /// `--twist-rate` / `--bullet-length` are omitted); they are worked out when the object is
 /// built and do not follow later changes to the weight, diameter or velocity. The CLI requires
-/// the bullet and velocity, so `bc` 0.5, `bullet_weight_grains` 168, `muzzle_velocity_fps`
+/// the bullet and velocity, so the default pair `bc` 0.5 / G1, `bullet_weight_grains` 168, `muzzle_velocity_fps`
 /// 2650, `bullet_diameter_inches` 0.308 and `zero_distance_yards` 100 are this binding's own.
 #[pyclass(name = "BallisticInputs")]
 #[derive(Clone)]
 pub struct PyBallisticInputs {
     pub(crate) inner: RustBallisticInputs,
+    /// The wind a `from_dict` dict named (`wind_speed` km/h, `wind_angle` degrees), flown by a
+    /// `TrajectorySolver` built without a `wind` argument. `None` for a dict that named none
+    /// and for the constructor.
+    pub(crate) dict_wind: Option<RustWindConditions>,
+    /// The air a `from_dict` dict named (`temperature`, `pressure`, `humidity`, `altitude`) and
+    /// which of its temperature and pressure are readings, flown by a `TrajectorySolver` built
+    /// without an `atmosphere` argument. `None` for a dict that named none and for the constructor.
+    pub(crate) dict_atmo: Option<(RustAtmosphericConditions, StationAtmospherePresence)>,
 }
 
 #[pymethods]
 impl PyBallisticInputs {
     #[new]
     #[pyo3(signature = (
-        bc=0.5,
+        bc=None,
         bullet_weight_grains=168.0,
         muzzle_velocity_fps=2650.0,
         bullet_diameter_inches=0.308,
@@ -404,10 +415,11 @@ impl PyBallisticInputs {
         shooting_angle_degrees=0.0,
         twist_rate_inches=None,
         is_right_twist=true,
-        muzzle_angle_degrees=0.0
+        muzzle_angle_degrees=0.0,
+        drag_model=None
     ))]
     fn new(
-        bc: f64,
+        bc: Option<f64>,
         bullet_weight_grains: f64,
         muzzle_velocity_fps: f64,
         bullet_diameter_inches: f64,
@@ -418,11 +430,28 @@ impl PyBallisticInputs {
         twist_rate_inches: Option<f64>,
         is_right_twist: bool,
         muzzle_angle_degrees: f64,
-    ) -> Self {
+        drag_model: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let mut inner = RustBallisticInputs::default();
-        inner.bc_value = bc;
-        inner.bc_type = DragModel::G1; // the CLI's --drag-model default
-        inner.bc_type_str = Some("G1".to_string());
+        // A BC is never flown without the drag model it was published for. A model given as a
+        // `DragModel` or a name; a BC with no model is refused; neither is the documented
+        // default pair (BC 0.5, G1).
+        let model = match drag_model {
+            Some(m) if !m.is_none() => Some(match m.extract::<PyDragModel>() {
+                Ok(pdm) => pdm.inner,
+                Err(_) => crate::inputs::parse_drag_model(&m.extract::<String>().map_err(|_| {
+                    PyTypeError::new_err("drag_model must be a DragModel or a name (g1, g2, g5, g6, g7, g8, gi, gs or ra4)")
+                })?)?,
+            }),
+            _ => None,
+        };
+        if let (Some(b), None) = (bc, model) {
+            return Err(crate::inputs::bc_without_model_error("bc", &b.to_string(), "drag_model"));
+        }
+        let model = model.unwrap_or(DragModel::G1);
+        inner.bc_value = bc.unwrap_or(0.5);
+        inner.bc_type = model;
+        inner.bc_type_str = Some(format!("{model:?}"));
         inner.bullet_mass = bullet_weight_grains * GRAINS_TO_KG;
         inner.muzzle_velocity = muzzle_velocity_fps * FPS_TO_MPS;
         inner.bullet_diameter = bullet_diameter_inches * INCHES_TO_METERS;
@@ -447,7 +476,7 @@ impl PyBallisticInputs {
         inner.muzzle_angle = muzzle_angle_degrees * DEGREES_TO_RADIANS;
         inner.caliber_inches = bullet_diameter_inches;
         inner.weight_grains = bullet_weight_grains;
-        PyBallisticInputs { inner }
+        Ok(PyBallisticInputs { inner, dict_wind: None, dict_atmo: None })
     }
 
     /// Build a BallisticInputs from a dict. Accepts EVERYTHING the shared rich parser
@@ -460,13 +489,15 @@ impl PyBallisticInputs {
     /// ...) PLUS new (MBA-1295) keys: `cant_angle_degrees`, `enable_trajectory_sampling`,
     /// `sample_interval_m`, `use_rk4`, `use_adaptive_rk45`, `muzzle_height_inches`,
     /// `target_height_inches`, `custom_drag_table` (list of `[mach, cd]` pairs, validated —
-    /// raises `ValueError` on a malformed table). Missing keys fall back to the CLI's defaults
-    /// where the CLI has one: `drag_model` G1, `sight_height_inches` 2.0, `use_adaptive_rk45`
+    /// raises `ValueError` on a malformed table). A BC (`bc`, `bc_value`, `bc_segments`,
+    /// `bc_segments_data`) must come with its drag model (`drag_model` or `bc_type`, a
+    /// `DragModel` or a name): a BC without one raises `ValueError`; a dict with neither is the
+    /// default pair, BC 0.5 on G1. Missing keys fall back to the CLI's defaults
+    /// where the CLI has one: `sight_height_inches` 2.0, `use_adaptive_rk45`
     /// true, `use_form_factor` false, and a `twist_rate_inches` and `bullet_length_inches` left
     /// out are the engine's Miller-inverse twist and mass-based length for that bullet. Where
     /// the CLI requires the value (`bc`, `bullet_weight_grains`, `muzzle_velocity_fps`,
     /// `bullet_diameter_inches`) the dict keeps its own defaults, 0.5, 168.0, 2650.0 and 0.308.
-    /// `drag_model` accepts a `DragModel` or a string.
     ///
     /// Wind shear: `enable_wind_shear` (default false) turns on boundary-layer shear and
     /// `wind_shear_model` names the profile (`"power_law"`, `"logarithmic"` or `"none"`).
@@ -476,15 +507,35 @@ impl PyBallisticInputs {
     /// `wind_shear_model` properties.
     #[staticmethod]
     fn from_dict(d: &Bound<'_, PyDict>) -> PyResult<Self> {
-        let mut inner = crate::inputs::ballistic_inputs_from_dict(d)?;
+        let (mut inner, presence) = crate::inputs::ballistic_inputs_and_presence_from_dict(d)?;
         crate::inputs::full_to_si(&mut inner);
-        Ok(PyBallisticInputs { inner })
+        let named = |k: &str| matches!(d.get_item(k), Ok(Some(v)) if !v.is_none());
+        let dict_wind = (named("wind_speed") || named("wind_angle")).then(|| RustWindConditions {
+            speed: inner.wind_speed,
+            direction: inner.wind_angle,
+            vertical_speed: 0.0,
+        });
+        let dict_atmo = (named("temperature") || named("pressure") || named("humidity") || named("altitude"))
+            .then(|| {
+                (
+                    RustAtmosphericConditions {
+                        temperature: inner.temperature,
+                        pressure: inner.pressure,
+                        humidity: inner.humidity_percent,
+                        altitude: inner.altitude,
+                    },
+                    presence,
+                )
+            });
+        Ok(PyBallisticInputs { inner, dict_wind, dict_atmo })
     }
 
     #[getter]
     fn bc(&self) -> f64 {
         self.inner.bc_value
     }
+    /// Setting the BC keeps the object's drag model: the new number is read against the model
+    /// the object already has (set `drag_model` too when the BC was published for another).
     #[setter]
     fn set_bc(&mut self, v: f64) {
         self.inner.bc_value = v;
@@ -732,24 +783,36 @@ impl PyTrajectorySolver {
         let bullet_mass_kg = rust_inputs.bullet_mass;
         let line_of_sight_m = rust_inputs.muzzle_height + rust_inputs.sight_height;
 
-        let rust_wind = wind.unwrap_or_else(|| PyWindConditions::new(0.0, 0.0, 0.0)).to_rust();
-        // No atmosphere is sea level with nothing typed.
-        let atmosphere =
-            atmosphere.unwrap_or_else(|| PyAtmosphericConditions::new(None, None, 50.0, 0.0));
+        // An explicit `wind` / `atmosphere` argument wins; otherwise the wind and air a
+        // `from_dict` dict named are flown (they used to be dropped); otherwise no wind and
+        // sea-level air with nothing typed.
+        let rust_wind = match (wind, &inputs.dict_wind) {
+            (Some(w), _) => w.to_rust(),
+            (None, Some(w)) => w.clone(),
+            (None, None) => PyWindConditions::new(0.0, 0.0, 0.0).to_rust(),
+        };
+        let (flown_atmo, flown_presence) = match (atmosphere, &inputs.dict_atmo) {
+            (Some(a), _) => (a.to_rust(), a.presence()),
+            (None, Some((a, p))) => (a.clone(), *p),
+            (None, None) => {
+                let a = PyAtmosphericConditions::new(None, None, 50.0, 0.0);
+                (a.to_rust(), a.presence())
+            }
+        };
         // The powder model reads the temperature of the air the shot is flown in (the CLI's one
         // `--temperature`), not the inputs' own `temperature`.
-        rust_inputs.temperature = atmosphere.to_rust().temperature;
+        rust_inputs.temperature = flown_atmo.temperature;
 
         if auto_zero && rust_inputs.muzzle_angle == 0.0 {
             let zero_distance_m = rust_inputs.target_distance;
             // Zero on the line of sight, as `calculate_zero_angle` and the CLI do.
             let angle = ::ballistics_engine::calculate_zero_angle_with_station_presence(
-                rust_inputs.clone(),
+                crate::inputs::zero_solve_inputs(&rust_inputs),
                 zero_distance_m,
                 line_of_sight_m,
                 rust_wind.clone(),
-                atmosphere.to_rust(),
-                atmosphere.presence(),
+                flown_atmo.clone(),
+                flown_presence,
             )
             .map_err(|e| {
                 PyRuntimeError::new_err(format!(
@@ -768,8 +831,8 @@ impl PyTrajectorySolver {
         let mut solver = RustTrajectorySolver::new_with_station_presence(
             rust_inputs,
             rust_wind,
-            atmosphere.to_rust(),
-            atmosphere.presence(),
+            flown_atmo,
+            flown_presence,
         );
         // The CLI's `--max-range` default: 1000 yards (the engine's own default is 1000 m).
         solver.set_max_range(1000.0 * YARDS_TO_METERS);
@@ -915,7 +978,7 @@ pub fn auto_zero_inputs(
     bi.temperature = rust_atmo.temperature;
 
     ::ballistics_engine::calculate_zero_angle_with_station_presence(
-        bi,
+        crate::inputs::zero_solve_inputs(&bi),
         zero_distance_yards * YARDS_TO_METERS,
         target_height_m,
         rust_wind,

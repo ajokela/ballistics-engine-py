@@ -72,6 +72,128 @@ pub(crate) fn parse_drag_model(s: &str) -> PyResult<DragModel> {
     })
 }
 
+/// The refusal of a BC passed without the drag model it was published for: one message shape on
+/// every binding, in this binding's own key names.
+pub(crate) fn bc_without_model_error(bc_key: &str, value: &str, model_key: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "{bc_key} {value} was given without {model_key}; a BC means nothing without the drag model \
+         it was published for, so pass {model_key} (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."
+    ))
+}
+
+/// Whether the dict names a drag model (`bc_type` or `drag_model`, not `None`).
+pub(crate) fn dict_names_drag_model(d: &Bound<'_, PyDict>) -> PyResult<bool> {
+    for k in ["bc_type", "drag_model"] {
+        if matches!(d.get_item(k)?, Some(v) if !v.is_none()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuse a dict that gives a BC (`bc`, `bc_value`, `bc_segments`, `bc_segments_data`) and no
+/// drag model. A dict that gives neither keeps the documented default pair (BC 0.5, G1).
+fn require_drag_model_with_bc(d: &Bound<'_, PyDict>) -> PyResult<()> {
+    if dict_names_drag_model(d)? {
+        return Ok(());
+    }
+    for k in ["bc_value", "bc", "bc_segments", "bc_segments_data"] {
+        if let Some(v) = d.get_item(k)? {
+            if v.is_none() {
+                continue;
+            }
+            // An empty segment list is no BC.
+            if k.starts_with("bc_segments") && v.len().map(|n| n == 0).unwrap_or(false) {
+                continue;
+            }
+            return Err(bc_without_model_error(k, &v.str()?.to_string(), "drag_model"));
+        }
+    }
+    Ok(())
+}
+
+/// Every key the inputs dict parser reads (canonical names and aliases), plus the two presence
+/// markers `station_presence_from_dict` reads. A key outside this list is read by nothing.
+pub(crate) const KNOWN_INPUT_KEYS: &[&str] = &[
+    "bc_value", "bc", "bc_type", "drag_model", "bullet_mass", "bullet_weight_grains", "altitude",
+    "muzzle_velocity", "muzzle_velocity_fps", "bullet_diameter", "bullet_diameter_inches",
+    "twist_rate", "twist_rate_inches", "bullet_length", "bullet_length_inches", "latitude",
+    "bullet_cluster", "enable_advanced_effects", "bc_segments", "bc_segments_data",
+    "custom_drag_table", "custom_drag_function", "is_twist_right", "is_right_twist",
+    "shooting_angle", "shooting_angle_degrees", "use_rk4", "use_adaptive_rk45",
+    "enable_wind_shear", "wind_shear_model", "target_distance", "zero_distance_yards",
+    "muzzle_angle", "wind_speed", "wind_angle", "temperature", "pressure", "humidity",
+    "enable_coriolis", "shot_direction", "use_powder_sensitivity", "powder_temp_sensitivity",
+    "powder_temp", "tipoff_yaw", "tipoff_decay_distance", "ground_threshold", "caliber_inches",
+    "weight_grains", "use_bc_segments", "bullet_id", "use_enhanced_spin_drift",
+    "use_form_factor", "manufacturer", "bullet_model", "use_cluster_bc",
+    "enable_aerodynamic_jump", "enable_trajectory_sampling", "sample_interval",
+    "sample_interval_m", "sight_height", "sight_height_inches", "muzzle_height",
+    "muzzle_height_inches", "target_height", "target_height_inches", "cant_angle_degrees",
+    "temperature_supplied", "pressure_supplied",
+];
+
+/// Levenshtein distance, early-exiting past `limit`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Emit a `UserWarning` for every key of `d` that is not in `known`: it names the key and, when
+/// a known key is within edit distance 2, the nearest one. Never raises for an unknown key
+/// (callers may pass extra keys on purpose); `what` names the dict in the message.
+pub(crate) fn warn_unknown_keys(
+    py: Python<'_>,
+    d: &Bound<'_, PyDict>,
+    what: &str,
+    known: &[&str],
+) -> PyResult<()> {
+    for key in d.keys().iter() {
+        let Ok(k) = key.extract::<String>() else { continue };
+        if known.contains(&k.as_str()) {
+            continue;
+        }
+        let nearest = known
+            .iter()
+            .map(|c| (edit_distance(&k, c), *c))
+            .filter(|(dist, _)| *dist <= 2)
+            .min_by_key(|(dist, c)| (*dist, *c));
+        let msg = match nearest {
+            Some((_, c)) => format!("{what}: unknown key '{k}' is not read; did you mean '{c}'?"),
+            None => format!("{what}: unknown key '{k}' is not read"),
+        };
+        let msg = std::ffi::CString::new(msg).unwrap_or_default();
+        PyErr::warn(py, &py.get_type::<pyo3::exceptions::PyUserWarning>(), &msg, 2)?;
+    }
+    Ok(())
+}
+
+/// The inputs an auto-zero solve flies: the rifle's zero on a level range, as the CLI's
+/// `trajectory --auto-zero` (it builds `zero_inputs` from scratch) and the browser (it strips
+/// these fields from a clone) do. The shot's `shooting_angle` and `cant_angle` and its Coriolis
+/// (`enable_coriolis`, `latitude`, `shot_azimuth`) belong to the flight, not the zero: baking an
+/// incline into the zero is the wrong physics and an inclined zero cannot be bracketed (MBA-1384).
+/// The flight then flies the full inputs at the solved angle.
+pub(crate) fn zero_solve_inputs(bi: &RustBallisticInputs) -> RustBallisticInputs {
+    let mut z = bi.clone();
+    z.shooting_angle = 0.0;
+    z.cant_angle = 0.0;
+    z.enable_coriolis = false;
+    z.latitude = None;
+    z.shot_azimuth = 0.0;
+    z
+}
+
 /// The bullet length (inches) the CLI flies when `--bullet-length` is left out: the engine's
 /// mass-based estimate, `stability::estimate_bullet_length_m`. Inputs in the dict's own units
 /// (diameter in inches, mass in grains).
@@ -346,11 +468,22 @@ const DEFAULT_WIND_SHEAR_MODEL: &str = "power_law";
 /// default a dict that only set the flag would get no shear on any path.
 fn resolve_wind_shear_model(d: &Bound<'_, PyDict>, enable_wind_shear: bool) -> PyResult<String> {
     Ok(match opt_string(d, "wind_shear_model")? {
-        Some(model) => model,
+        Some(model) => {
+            if !WIND_SHEAR_MODELS.contains(&model.as_str()) {
+                return Err(PyValueError::new_err(format!(
+                    "invalid value '{model}' for 'wind_shear_model' [possible values: {}]",
+                    WIND_SHEAR_MODELS.join(", ")
+                )));
+            }
+            model
+        }
         None if enable_wind_shear => DEFAULT_WIND_SHEAR_MODEL.to_string(),
         None => "none".to_string(),
     })
 }
+
+/// The values of the CLI's `--wind-shear-model` (exact lowercase names, as clap accepts them).
+const WIND_SHEAR_MODELS: [&str; 5] = ["none", "logarithmic", "power_law", "ekman_spiral", "custom_layers"];
 
 /// Whether the dict's `value_key` (`temperature` or `pressure`) is a reading the caller
 /// supplied. The optional bool `marker_key` decides when it is present and not `None`, so a
@@ -416,6 +549,8 @@ pub(crate) fn ballistic_inputs_and_presence_from_dict(
 /// returned struct cannot say whether they were given; an entry point that flies them uses
 /// `ballistic_inputs_and_presence_from_dict` instead.
 pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<RustBallisticInputs> {
+    warn_unknown_keys(d.py(), d, "inputs dict", KNOWN_INPUT_KEYS)?;
+    require_drag_model_with_bc(d)?;
     macro_rules! opt {
         ($key:literal, $default:expr) => {
             match d.get_item($key)? {
@@ -425,6 +560,18 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         };
     }
 
+    // Inputs no solver here reads are refused when they ask for something, never dropped.
+    if opt!("use_form_factor", false) {
+        return Err(PyValueError::new_err(
+            "use_form_factor has no effect: no solver reads the form factor (MBA-1184); leave it out or pass False",
+        ));
+    }
+    if opt!("use_cluster_bc", false) || matches!(d.get_item("bullet_cluster")?, Some(v) if !v.is_none()) {
+        return Err(PyValueError::new_err(
+            "use_cluster_bc / bullet_cluster have no effect in this binding: only the CLI applies the cluster BC correction; leave them out",
+        ));
+    }
+
     let bc_value = f64_field(d, "bc_value", Some("bc"), 0.5)?;
     let (bc_type_enum, bc_type_str) = resolve_bc_type(d)?;
     let bullet_mass = f64_field(d, "bullet_mass", Some("bullet_weight_grains"), 168.0)?;
@@ -432,11 +579,22 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
     let muzzle_velocity = f64_field(d, "muzzle_velocity", Some("muzzle_velocity_fps"), 2650.0)?;
     let bullet_diameter = f64_field(d, "bullet_diameter", Some("bullet_diameter_inches"), 0.308)?;
 
+    for (mirror, own, own_name) in [
+        ("caliber_inches", bullet_diameter, "bullet_diameter"),
+        ("weight_grains", bullet_mass, "bullet_mass"),
+    ] {
+        if let Some(m) = d.get_item(mirror)? {
+            if !m.is_none() {
+                let m: f64 = m.extract()?;
+                if m != 0.0 && (m - own).abs() > 1e-9 * own.abs().max(1.0) {
+                    return Err(PyValueError::new_err(format!(
+                        "{mirror} {m} conflicts with {own_name} {own}: the engine reads {own_name} and recomputes {mirror} from it; pass only {own_name}"
+                    )));
+                }
+            }
+        }
+    }
     let latitude: Option<f64> = match d.get_item("latitude")? {
-        Some(v) if !v.is_none() => Some(v.extract()?),
-        _ => None,
-    };
-    let bullet_cluster: Option<usize> = match d.get_item("bullet_cluster")? {
         Some(v) if !v.is_none() => Some(v.extract()?),
         _ => None,
     };
@@ -532,13 +690,13 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         // an explicit request if the caller sets it, otherwise derive from
         // enable_advanced_effects.
         use_enhanced_spin_drift: opt!("use_enhanced_spin_drift", enable_advanced_effects),
-        use_form_factor: opt!("use_form_factor", false),
+        use_form_factor: false,
         manufacturer: opt_string(d, "manufacturer")?,
         bullet_model: opt_string(d, "bullet_model")?,
         enable_wind_shear,
         wind_shear_model,
-        use_cluster_bc: opt!("use_cluster_bc", false),
-        bullet_cluster,
+        use_cluster_bc: false,
+        bullet_cluster: None,
         custom_drag_table,
         bc_type_str: Some(bc_type_str),
         enable_pitch_damping: false,

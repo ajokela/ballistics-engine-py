@@ -50,6 +50,12 @@ fn to_wind_segments(segments: Vec<(f64, f64, f64)>) -> Vec<WindSegment> {
 /// Mirrors `ballistics_rust.fast_integrate_rust` exactly: same positional args and
 /// the same `{t, y, t_events, success}` return contract the app's integrator reads.
 ///
+/// Keys of `inputs` that this function never reads, because the state, wind and air come as
+/// arguments: `muzzle_velocity`/`muzzle_angle` (the state carries them), `wind_speed`/`wind_angle`
+/// (`wind_segments`), `temperature`/`pressure`/`altitude` (`atmo_params`), the integrator flags
+/// (it is a fixed-step kernel), the ground and the heights. `use_powder_sensitivity=True` is refused
+/// because the kernel never applies the powder model (put the adjusted velocity in the state).
+///
 /// `wind_segments` is a list of (speed_kmh, angle_deg, until_distance_m) tuples
 /// (engine `wind::WindSegment`); empty = no wind. `atmo_params` = 4-vector
 /// (base_altitude_m, base_temp_c, base_pressure_hpa, base_density_ratio).
@@ -75,6 +81,7 @@ pub fn fast_integrate<'py>(
     let mut bi = ballistic_inputs_from_dict(inputs)?;
     // ballistics-engine >= 0.16.0: fast_integrate reads bullet_mass as kg (SI).
     geometry_mass_to_si(&mut bi);
+    refuse_powder_model("fast_integrate", &bi)?;
 
     let is = initial_state.as_array();
     let ap = atmo_params.as_array();
@@ -125,6 +132,21 @@ pub fn fast_integrate<'py>(
     Ok(dict)
 }
 
+/// The powder model adjusts the NOMINAL muzzle velocity, and these kernels integrate from the
+/// state the caller passes: they never apply it. A dict that switches it on is refused rather
+/// than flown without it; put the adjusted velocity in the state.
+fn refuse_powder_model(
+    function: &str,
+    bi: &::ballistics_engine::BallisticInputs,
+) -> PyResult<()> {
+    if bi.use_powder_sensitivity {
+        return Err(PyValueError::new_err(format!(
+            "use_powder_sensitivity has no effect in {function}: it integrates from the state you pass and never applies the powder model; put the temperature-adjusted velocity in the state and leave use_powder_sensitivity out"
+        )));
+    }
+    Ok(())
+}
+
 /// Convert a Python-side `(alt, T, P, ratio)` / `(density, sound, 0, 0)` atmosphere tuple plus a
 /// humidity PERCENT into the engine's `KernelAtmosphere`. Refusals (out-of-band humidity,
 /// impossible air, the legacy tuple classes 0.50.0 rejects) become `ValueError`s carrying the
@@ -164,6 +186,12 @@ pub fn derivatives<'py>(
     };
     use nalgebra::Vector3;
 
+    refuse_powder_model("derivatives", &crate::inputs::ballistic_inputs_from_dict(inputs)?)?;
+    // `bc_used` is a BC: the drag model it was published for must come with it (the dict's
+    // `drag_model` / `bc_type`), never a silent default.
+    if !crate::inputs::dict_names_drag_model(inputs)? {
+        return Err(crate::inputs::bc_without_model_error("bc_used", &bc_used.to_string(), "drag_model"));
+    }
     let state_array = state.as_array();
     let atmos_array = atmos_params.as_array();
     if state_array.len() != 6 {
@@ -262,29 +290,42 @@ pub fn derivatives<'py>(
 /// pass `None`) when there is no reading; it then defaults to 59 °F / 29.92 inHg and keeps the
 /// engine's legacy rule, which flies ICAO standard air above 1 m of altitude.
 #[pyfunction]
-#[pyo3(signature = (inputs, target_distance_yards, target_height_inches=0.0, wind_speed_mph=0.0, wind_direction_deg=0.0, temperature_f=None, pressure_inhg=None, humidity_pct=50.0, altitude_ft=0.0))]
+#[pyo3(signature = (inputs, target_distance_yards, target_height_inches=0.0, wind_speed_mph=None, wind_direction_deg=None, temperature_f=None, pressure_inhg=None, humidity_pct=None, altitude_ft=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_zero_angle(
     inputs: &Bound<'_, PyDict>,
     target_distance_yards: f64,
     target_height_inches: f64,
-    wind_speed_mph: f64,
-    wind_direction_deg: f64,
+    wind_speed_mph: Option<f64>,
+    wind_direction_deg: Option<f64>,
     temperature_f: Option<f64>,
     pressure_inhg: Option<f64>,
-    humidity_pct: f64,
-    altitude_ft: f64,
+    humidity_pct: Option<f64>,
+    altitude_ft: Option<f64>,
 ) -> PyResult<f64> {
     use ::ballistics_engine::{
         calculate_zero_angle_with_station_presence, AtmosphericConditions,
         StationAtmospherePresence, WindConditions,
     };
 
-    let presence = StationAtmospherePresence::new(temperature_f.is_some(), pressure_inhg.is_some());
+    let (mut bi, dict_presence) = crate::inputs::ballistic_inputs_and_presence_from_dict(inputs)?;
+    // A keyword wins; one left out falls back to the dict's own key (wind_speed km/h,
+    // wind_angle degrees, temperature degC, pressure hPa, humidity percent, altitude ft), the
+    // same keys `auto_zero_inputs` reads, and only then to the default. They used to be dropped.
+    let named = |k: &str| matches!(inputs.get_item(k), Ok(Some(v)) if !v.is_none());
+    let presence = StationAtmospherePresence::new(
+        temperature_f.is_some() || dict_presence.temperature_supplied,
+        pressure_inhg.is_some() || dict_presence.pressure_supplied,
+    );
+    let temperature_f = temperature_f.or_else(|| named("temperature").then(|| bi.temperature * 9.0 / 5.0 + 32.0));
+    let pressure_inhg = pressure_inhg.or_else(|| named("pressure").then(|| bi.pressure / 33.8639));
+    let wind_speed_mps = wind_speed_mph.map(|v| v * 0.44704).unwrap_or(bi.wind_speed / 3.6);
+    let wind_direction_deg = wind_direction_deg.unwrap_or(bi.wind_angle);
+    let humidity_pct = humidity_pct.unwrap_or(bi.humidity_percent);
+    let altitude_ft = altitude_ft.unwrap_or(bi.altitude);
     let temperature_f = temperature_f.unwrap_or(59.0);
     let pressure_inhg = pressure_inhg.unwrap_or(29.92);
 
-    let mut bi = ballistic_inputs_from_dict(inputs)?;
     // Fully-imperial dict -> SI in place (matches ballistics_rust; NOT geometry_mass_to_si).
     bi.muzzle_velocity *= 0.3048; // fps -> m/s
     bi.bullet_mass *= GRAINS_TO_KG; // grains -> kg
@@ -301,7 +342,7 @@ pub fn calculate_zero_angle(
         bi.muzzle_height + bi.sight_height + target_height_inches * INCHES_TO_METERS;
 
     let wind = WindConditions {
-        speed: wind_speed_mph * 0.44704, // mph -> m/s
+        speed: wind_speed_mps,
         direction: wind_direction_deg.to_radians(),
         // ballistics-engine 0.24.0 added vertical_speed (MBA-728); this entry point has no
         // vertical-wind input, so leave it at the engine default (0.0).
