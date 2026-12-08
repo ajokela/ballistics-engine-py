@@ -227,10 +227,16 @@ pub struct PyTrajectoryPoint {
     pub velocity_fps: f64,
     #[pyo3(get)]
     pub energy_ftlbs: f64,
+    /// Inches the bullet is BELOW the line of sight at this point (negative = above it), the
+    /// same sign as the engine's sampled `drop_m`. The line of sight is horizontal at
+    /// `muzzle_height + sight_height`, so a bullet zeroed on it reads 0.00 at the zero
+    /// distance. Unlike `y`, which is the height relative to the bore at the muzzle.
+    #[pyo3(get)]
+    pub drop_inches: f64,
 }
 
 impl PyTrajectoryPoint {
-    fn from_rust(point: &RustTrajectoryPoint, bullet_mass_kg: f64) -> Self {
+    fn from_rust(point: &RustTrajectoryPoint, bullet_mass_kg: f64, line_of_sight_m: f64) -> Self {
         let vel_fps = point.velocity_magnitude / FPS_TO_MPS;
         let energy_ftlbs = 0.5 * bullet_mass_kg * point.velocity_magnitude * point.velocity_magnitude / 1.35582;  // J to ft-lbs
 
@@ -241,6 +247,7 @@ impl PyTrajectoryPoint {
             z: point.position.z / YARDS_TO_METERS,
             velocity_fps: vel_fps,
             energy_ftlbs,
+            drop_inches: (line_of_sight_m - point.position.y) / INCHES_TO_METERS,
         }
     }
 }
@@ -274,10 +281,15 @@ pub struct PyTrajectoryResult {
 }
 
 impl PyTrajectoryResult {
-    fn from_rust(result: RustTrajectoryResult, bullet_mass_kg: f64, py: Python) -> PyResult<Self> {
+    fn from_rust(
+        result: RustTrajectoryResult,
+        bullet_mass_kg: f64,
+        line_of_sight_m: f64,
+        py: Python,
+    ) -> PyResult<Self> {
         let points: PyResult<Vec<Py<PyTrajectoryPoint>>> = result.points.iter()
             .map(|pt| {
-                let py_point = PyTrajectoryPoint::from_rust(pt, bullet_mass_kg);
+                let py_point = PyTrajectoryPoint::from_rust(pt, bullet_mass_kg, line_of_sight_m);
                 Py::new(py, py_point)
             })
             .collect();
@@ -344,7 +356,8 @@ impl PyBallisticInputs {
         zero_distance_yards=100.0,
         shooting_angle_degrees=0.0,
         twist_rate_inches=11.25,
-        is_right_twist=true
+        is_right_twist=true,
+        muzzle_angle_degrees=0.0
     ))]
     fn new(
         bc: f64,
@@ -357,6 +370,7 @@ impl PyBallisticInputs {
         shooting_angle_degrees: f64,
         twist_rate_inches: f64,
         is_right_twist: bool,
+        muzzle_angle_degrees: f64,
     ) -> Self {
         let mut inner = RustBallisticInputs::default();
         inner.bc_value = bc;
@@ -371,6 +385,7 @@ impl PyBallisticInputs {
         inner.shooting_angle = shooting_angle_degrees * DEGREES_TO_RADIANS;
         inner.twist_rate = twist_rate_inches;
         inner.is_twist_right = is_right_twist;
+        inner.muzzle_angle = muzzle_angle_degrees * DEGREES_TO_RADIANS;
         inner.caliber_inches = bullet_diameter_inches;
         inner.weight_grains = bullet_weight_grains;
         PyBallisticInputs { inner }
@@ -485,6 +500,18 @@ impl PyBallisticInputs {
     #[setter]
     fn set_shooting_angle_degrees(&mut self, v: f64) {
         self.inner.shooting_angle = v * DEGREES_TO_RADIANS;
+    }
+
+    /// Barrel elevation above the bore-horizontal, degrees (positive = up); 0 (the default) is
+    /// a level bore. `TrajectorySolver` flies this angle as given. `TrajectorySolver(...,
+    /// auto_zero=True)` solves a zero angle only when this is 0.
+    #[getter]
+    fn muzzle_angle_degrees(&self) -> f64 {
+        self.inner.muzzle_angle / DEGREES_TO_RADIANS
+    }
+    #[setter]
+    fn set_muzzle_angle_degrees(&mut self, v: f64) {
+        self.inner.muzzle_angle = v * DEGREES_TO_RADIANS;
     }
 
     #[getter]
@@ -619,24 +646,59 @@ impl PyBallisticInputs {
 pub struct PyTrajectorySolver {
     solver: RustTrajectorySolver,
     bullet_mass_kg: f64,
+    /// Height of the (horizontal) line of sight, meters: `muzzle_height + sight_height`.
+    line_of_sight_m: f64,
 }
 
 #[pymethods]
 impl PyTrajectorySolver {
+    /// `auto_zero=False` (the default) flies `inputs.muzzle_angle_degrees` exactly as given
+    /// (0 = level bore); `zero_distance_yards` is not used. With `auto_zero=True` and a
+    /// muzzle angle of 0, the constructor first solves the angle that zeroes on the LINE OF
+    /// SIGHT at `zero_distance_yards` (same wind and atmosphere as the flight), as the CLI's
+    /// `trajectory --auto-zero` does, and flies that. A non-zero `muzzle_angle_degrees` wins:
+    /// it is flown as given and nothing is solved. Raises `RuntimeError` if no zero is found.
     #[new]
-    #[pyo3(signature = (inputs, wind=None, atmosphere=None))]
+    #[pyo3(signature = (inputs, wind=None, atmosphere=None, auto_zero=false))]
     fn new(
         inputs: PyBallisticInputs,
         wind: Option<PyWindConditions>,
         atmosphere: Option<PyAtmosphericConditions>,
-    ) -> Self {
-        let rust_inputs = inputs.to_rust();
+        auto_zero: bool,
+    ) -> PyResult<Self> {
+        let mut rust_inputs = inputs.to_rust();
         let bullet_mass_kg = rust_inputs.bullet_mass;
+        let line_of_sight_m = rust_inputs.muzzle_height + rust_inputs.sight_height;
 
         let rust_wind = wind.unwrap_or_else(|| PyWindConditions::new(0.0, 0.0, 0.0)).to_rust();
         // No atmosphere is sea level with nothing typed.
         let atmosphere =
             atmosphere.unwrap_or_else(|| PyAtmosphericConditions::new(None, None, 50.0, 0.0));
+
+        if auto_zero && rust_inputs.muzzle_angle == 0.0 {
+            let zero_distance_m = rust_inputs.target_distance;
+            // Zero on the line of sight, as `calculate_zero_angle` and the CLI do.
+            let angle = ::ballistics_engine::calculate_zero_angle_with_station_presence(
+                rust_inputs.clone(),
+                zero_distance_m,
+                line_of_sight_m,
+                rust_wind.clone(),
+                atmosphere.to_rust(),
+                atmosphere.presence(),
+            )
+            .map_err(|e| {
+                PyRuntimeError::new_err(format!(
+                    "Unable to find zero angle for zero distance {} yards: {e}",
+                    zero_distance_m / YARDS_TO_METERS
+                ))
+            })?;
+            // A zero copied onto separate flight inputs carries the horizontal zero offsets in
+            // azimuth (the elevation angle cannot); both are 0 unless set, so this is a no-op
+            // for default inputs.
+            let bias = rust_inputs.windage_zero_bias_rad(zero_distance_m);
+            rust_inputs.muzzle_angle = angle;
+            rust_inputs.azimuth_angle += bias;
+        }
 
         let solver = RustTrajectorySolver::new_with_station_presence(
             rust_inputs,
@@ -645,17 +707,18 @@ impl PyTrajectorySolver {
             atmosphere.presence(),
         );
 
-        PyTrajectorySolver {
+        Ok(PyTrajectorySolver {
             solver,
             bullet_mass_kg,
-        }
+            line_of_sight_m,
+        })
     }
 
     fn solve(&self, py: Python) -> PyResult<PyTrajectoryResult> {
         let result = self.solver.solve()
             .map_err(|e| PyValueError::new_err(format!("Trajectory calculation failed: {}", e)))?;
 
-        PyTrajectoryResult::from_rust(result, self.bullet_mass_kg, py)
+        PyTrajectoryResult::from_rust(result, self.bullet_mass_kg, self.line_of_sight_m, py)
     }
 
     /// Maximum solve distance, meters (MBA-1295; engine default 1000.0).

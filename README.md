@@ -2,6 +2,43 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
+## Updating from 0.51.0
+
+**What moves.** `calculate_zero_angle(...)` and `auto_zero_inputs(...)` took `target_height_inches`
+as the height of the aim point above the bore, so the default of 0 zeroed on the bore line, one
+sight height below the line of sight. They now treat it as an offset from the line of sight
+(positive up), and the default 0 zeroes on the line of sight, as the CLI's `ballistics zero`
+does. Any code that used the default gets a larger angle and a bullet that flies higher.
+
+For a 175 gr, 2650 fps, 0.308 in bullet with a 1.5 in sight height zeroed at 100 yd:
+
+| Load | 0.51.0 zero angle | 0.51.1 zero angle |
+|---|---|---|
+| G7, BC 0.262 | 0.720215 mrad | 1.136780 mrad |
+| G1, BC 0.505 | 0.720215 mrad | 1.138306 mrad |
+
+Flown at those angles (G7), the bullet lands 1.50 in higher at 100 yd, 4.50 in higher at 300 yd
+and 9.00 in higher at 600 yd. To get the old angle back, pass
+`target_height_inches=-sight_height_inches`. `calculate_zero_angle` also now reads
+`muzzle_height_inches` in inches like its other height inputs; it was left unconverted before,
+which only mattered when you set it.
+
+Nothing else moves: a `TrajectorySolver` without `auto_zero` flies exactly the numbers 0.51.0 did.
+
+**What is new.**
+- `TrajectorySolver(inputs, wind=None, atmosphere=None, auto_zero=False)`: with `auto_zero=True`
+  it zeroes on the line of sight at `zero_distance_yards` and flies that angle, as the CLI's
+  `trajectory --auto-zero` does. A non-zero `muzzle_angle_degrees` wins over it.
+- `BallisticInputs.muzzle_angle_degrees` (constructor argument and property, default 0).
+- `TrajectoryPoint.drop_inches`: inches below the line of sight. `y` is unchanged and is the
+  height relative to the bore at the muzzle, not relative to the line of sight as this README
+  used to say.
+
+**Newly erroring calls.** None: every existing call has the same signature, and a
+`TrajectorySolver` without `auto_zero` cannot fail where it did not before. Zeroing on the line
+of sight raised no new non-convergence in a 1,152-case sweep of velocity, BC, zero distance
+(10 to 2,500 yd), sight height and drag model.
+
 ## Features
 
 - Professional-grade trajectory calculations with multiple drag models (G1, G7, G8)
@@ -48,8 +85,10 @@ atmosphere = AtmosphericConditions(
     altitude_feet=600,               # feet
 )
 
-# Solve trajectory
-solver = TrajectorySolver(inputs, wind=wind, atmosphere=atmosphere)
+# Solve trajectory. auto_zero=True first solves the angle that zeroes on the line of sight
+# at zero_distance_yards (as the CLI's `trajectory --auto-zero` does), then flies it.
+# Without auto_zero the solver flies inputs.muzzle_angle_degrees (0 = a level bore).
+solver = TrajectorySolver(inputs, wind=wind, atmosphere=atmosphere, auto_zero=True)
 result = solver.solve()
 
 # Print results
@@ -58,10 +97,16 @@ print(f"Time of flight: {result.time_of_flight:.2f} seconds")
 print(f"Impact velocity: {result.impact_velocity_fps:.1f} fps")
 print(f"Impact energy: {result.impact_energy_ftlbs:.1f} ft-lbs")
 
-# Iterate through trajectory points
-for point in result.points:
-    print(f"Time: {point.time:.2f}s, X: {point.x:.1f}yd, Y: {point.y:.3f}yd, V: {point.velocity_fps:.1f}fps")
+# Iterate through trajectory points. drop_inches is measured from the line of sight
+# (positive = below it); y is the height relative to the bore at the muzzle.
+for point in result.points[::20]:
+    print(f"Time: {point.time:.2f}s, X: {point.x:.1f}yd, drop: {point.drop_inches:.2f}in, V: {point.velocity_fps:.1f}fps")
 ```
+
+`TrajectoryPoint.y` is the height in yards relative to the bore at the muzzle, not relative to the
+line of sight: the line of sight is horizontal at `sight_height_inches` above the bore (plus
+`muzzle_height_inches` when it is set). `drop_inches` is the distance below the line of sight, so
+a bullet zeroed at 100 yards reads 0.00 there.
 
 ## Units
 
@@ -93,6 +138,10 @@ Main input parameters for trajectory calculation.
 - `shooting_angle_degrees` (float): Uphill/downhill angle in degrees
 - `twist_rate_inches` (float): Barrel twist rate (inches per turn)
 - `is_right_twist` (bool): True for right-hand twist (default: True)
+- `muzzle_angle_degrees` (float): Barrel elevation above the bore-horizontal in degrees (default: 0, a level bore). Also a read/write property. `TrajectorySolver` flies it as given.
+
+`zero_distance_yards` is used by `calculate_zero_angle`, `auto_zero_inputs` and
+`TrajectorySolver(..., auto_zero=True)`. A `TrajectorySolver` without `auto_zero` ignores it.
 
 ### `WindConditions`
 
@@ -159,8 +208,16 @@ height lower.)
 Trajectory calculation engine.
 
 **Methods:**
-- `__init__(inputs, wind=None, atmosphere=None)`: Create solver with inputs
+- `__init__(inputs, wind=None, atmosphere=None, auto_zero=False)`: Create solver with inputs
 - `solve()`: Calculate trajectory, returns `TrajectoryResult`
+
+**`auto_zero`.** With the default `auto_zero=False` the solver flies
+`inputs.muzzle_angle_degrees` exactly as given, so a default `BallisticInputs` flies a level bore
+and `zero_distance_yards` is not used. With `auto_zero=True` and `muzzle_angle_degrees == 0`, the
+constructor solves the angle that zeroes on the line of sight at `zero_distance_yards`, in the
+same wind and atmosphere as the flight, and flies that. If you set a non-zero
+`muzzle_angle_degrees`, your angle wins and nothing is solved. A zero that cannot be found raises
+`RuntimeError`.
 
 ### `TrajectoryResult`
 
@@ -181,10 +238,11 @@ Individual point along trajectory.
 **Properties:**
 - `time` (float): Time in seconds
 - `x` (float): Downrange distance in yards
-- `y` (float): Vertical position in yards (relative to line of sight)
+- `y` (float): Vertical position in yards, relative to the bore at the muzzle (not the line of sight, which is `sight_height_inches` above it, plus `muzzle_height_inches`)
 - `z` (float): Lateral position in yards
 - `velocity_fps` (float): Velocity in fps
 - `energy_ftlbs` (float): Kinetic energy in ft-lbs
+- `drop_inches` (float): Inches below the line of sight (positive = below, negative = above; the sign of the engine's sampled `drop_m`). The line of sight is horizontal at `muzzle_height + sight_height`. `y` is unchanged.
 
 ### `DragModel`
 

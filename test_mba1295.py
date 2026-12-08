@@ -20,6 +20,7 @@ from ballistics_engine import (
     TrajectorySolver,
     WindConditions,
     auto_zero_inputs,
+    calculate_zero_angle,
     run_monte_carlo,
 )
 
@@ -685,6 +686,125 @@ def test_engine_0_50_humidity_units_and_derivatives_height_reference():
           f"{different!r} vs {same_a!r}")
 
 
+def _drop_at(points, x_yd):
+    """`drop_inches` at downrange x_yd, 3-point Lagrange through the nearest points (the points
+    are ~6 yd apart; linear interpolation alone costs ~0.005 in)."""
+    k = next(i for i, p in enumerate(points) if p.x >= x_yd)
+    k = min(max(k - 1, 0), len(points) - 3)
+    xs = [points[k + i].x for i in range(3)]
+    ys = [points[k + i].drop_inches for i in range(3)]
+    total = 0.0
+    for i in range(3):
+        term = ys[i]
+        for j in range(3):
+            if j != i:
+                term *= (x_yd - xs[j]) / (xs[i] - xs[j])
+        total += term
+    return total
+
+
+def _y_in_at(points, x_yd):
+    y, _ = yz_at(points, x_yd)
+    return y * 36.0
+
+
+def test_trajectory_solver_auto_zero_and_drop_inches():
+    """auto_zero zeroes on the LINE OF SIGHT at zero_distance_yards. The CLI numbers are
+    `ballistics trajectory -v 2650 -b BC -m 175 -d 0.308 --sight-height 1.5 --drag-model G
+    --auto-zero 100 --max-range 700 --full --ignore-ground-impact -o json` (0.51.0, run with an
+    empty HOME), drop = (muzzle height + sight height) - y at 100 / 300 / 600 yd. The v0.51.0
+    default-flight numbers are what the released binding returned for the same inputs."""
+    print("test_trajectory_solver_auto_zero_and_drop_inches")
+    load = {
+        "bullet_weight_grains": 175.0,
+        "muzzle_velocity_fps": 2650.0,
+        "bullet_diameter_inches": 0.308,
+        "sight_height_inches": 1.5,
+        "zero_distance_yards": 100.0,
+        "use_adaptive_rk45": True,  # the CLI's integrator
+    }
+    cases = [
+        # model, bc, CLI drop at 300 / 600 yd, v0.51.0 default-flight y at 100 / 300 / 600 yd
+        ("G7", 0.262, (14.8259, 96.8052), (-2.592168721885326, -25.60855352656278, -119.87047863605216)),
+        ("G1", 0.505, (14.9266, 98.0452), (-2.5958746177448533, -25.72555089231951, -121.1408573812787)),
+    ]
+    for model, bc, cli_drop, v0510_y in cases:
+        d = dict(load, drag_model=model, bc=bc)
+        inputs = BallisticInputs.from_dict(d)
+
+        off = TrajectorySolver(inputs)
+        off.set_max_range(700.0)
+        r_off = off.solve()
+        # Default flight: unchanged from v0.51.0 (a level bore), y untouched.
+        for x, want in zip((100.0, 300.0, 600.0), v0510_y):
+            check(f"{model} default flight y at {x:.0f} yd is v0.51.0's",
+                  abs(_y_in_at(r_off.points, x) - want) < 1e-6, f"{_y_in_at(r_off.points, x)} vs {want}")
+        # drop_inches is measured from the line of sight: sight height minus y.
+        p = r_off.points[40]
+        check(f"{model} drop_inches = sight height - y",
+              abs(p.drop_inches - (1.5 - p.y * 36.0)) < 1e-9, f"{p.drop_inches} vs {1.5 - p.y * 36.0}")
+
+        on = TrajectorySolver(inputs, auto_zero=True)
+        on.set_max_range(700.0)
+        r_on = on.solve()
+        check(f"{model} auto_zero: drop at the 100 yd zero is 0 (|x| < 0.01 in)",
+              abs(_drop_at(r_on.points, 100.0)) < 0.01, f"{_drop_at(r_on.points, 100.0)}")
+        for x, want in zip((300.0, 600.0), cli_drop):
+            got = _drop_at(r_on.points, x)
+            check(f"{model} auto_zero: drop at {x:.0f} yd matches the CLI's --auto-zero 100 ({want})",
+                  abs(got - want) < 0.01, f"{got} vs CLI {want}")
+        # y is still the bore frame: at the zero distance the bullet is a sight height up.
+        check(f"{model} auto_zero: y at 100 yd is the sight height above the bore",
+              abs(_y_in_at(r_on.points, 100.0) - 1.5) < 0.01, f"{_y_in_at(r_on.points, 100.0)}")
+
+        # The zero functions return the angle auto_zero flies.
+        ang = math.degrees(calculate_zero_angle(d, 100.0))
+        explicit = TrajectorySolver(BallisticInputs.from_dict(dict(d, muzzle_angle=ang)))
+        explicit.set_max_range(700.0)
+        r_exp = explicit.solve()
+        check(f"{model} auto_zero flies the calculate_zero_angle angle",
+              abs(_y_in_at(r_exp.points, 600.0) - _y_in_at(r_on.points, 600.0)) < 1e-9)
+
+        # A muzzle angle that was given wins over auto_zero.
+        given = BallisticInputs.from_dict(dict(d, muzzle_angle=0.2))
+        a = TrajectorySolver(given, auto_zero=True)
+        b = TrajectorySolver(given)
+        a.set_max_range(700.0)
+        b.set_max_range(700.0)
+        ya, yb = a.solve().points[-1].y, b.solve().points[-1].y
+        check(f"{model} auto_zero with a muzzle angle given flies the given angle", ya == yb, f"{ya} vs {yb}")
+
+    # muzzle_angle_degrees: constructor kwarg, getter/setter, from_dict, same flight as the dict.
+    bi = BallisticInputs(muzzle_angle_degrees=0.25)
+    check("muzzle_angle_degrees constructor kwarg round-trips", abs(bi.muzzle_angle_degrees - 0.25) < 1e-12)
+    check("muzzle_angle_degrees defaults to 0", BallisticInputs().muzzle_angle_degrees == 0.0)
+    bi.muzzle_angle_degrees = -0.5
+    check("muzzle_angle_degrees setter round-trips", abs(bi.muzzle_angle_degrees + 0.5) < 1e-12)
+    fd = BallisticInputs.from_dict(dict(BASE_DICT, muzzle_angle=0.3))
+    check("from_dict muzzle_angle reads back in degrees", abs(fd.muzzle_angle_degrees - 0.3) < 1e-12)
+    s1 = TrajectorySolver(BallisticInputs(muzzle_angle_degrees=0.3))
+    check("a set muzzle angle lifts the bullet", s1.solve().points[10].y > TrajectorySolver(BallisticInputs()).solve().points[10].y)
+
+    # A raised muzzle moves the line of sight with it: the zero still lands on it.
+    d = dict(load, drag_model="G7", bc=0.262, muzzle_height_inches=60.0)
+    r = TrajectorySolver(BallisticInputs.from_dict(d), auto_zero=True)
+    r.set_max_range(700.0)
+    pts = r.solve().points
+    check("auto_zero with a 60 in muzzle height: drop at 100 yd is 0",
+          abs(_drop_at(pts, 100.0)) < 0.01, f"{_drop_at(pts, 100.0)}")
+
+    # The zero is solved in the flight's own wind and atmosphere.
+    d = dict(load, drag_model="G7", bc=0.262)
+    atmo = AtmosphericConditions(temperature_f=20.0, pressure_inhg=24.0, humidity_percent=30.0,
+                                 altitude_feet=5000.0)
+    r = TrajectorySolver(BallisticInputs.from_dict(d), wind=WindConditions(speed_mph=10, direction_degrees=90),
+                         atmosphere=atmo, auto_zero=True)
+    r.set_max_range(700.0)
+    pts = r.solve().points
+    check("auto_zero in 20 F / 24 inHg air with a crosswind: drop at 100 yd is 0",
+          abs(_drop_at(pts, 100.0)) < 0.02, f"{_drop_at(pts, 100.0)}")
+
+
 def main():
     tests = [
         test_backward_compat_legacy_from_dict,
@@ -704,6 +824,7 @@ def main():
         test_monte_carlo_parallel_hit_probability_sane,
         test_wind_shear_model_default_follows_the_flag,
         test_engine_0_50_humidity_units_and_derivatives_height_reference,
+        test_trajectory_solver_auto_zero_and_drop_inches,
     ]
     for t in tests:
         try:
