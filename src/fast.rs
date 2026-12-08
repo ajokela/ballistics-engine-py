@@ -82,6 +82,15 @@ pub fn fast_integrate<'py>(
     // ballistics-engine >= 0.16.0: fast_integrate reads bullet_mass as kg (SI).
     geometry_mass_to_si(&mut bi);
     refuse_powder_model("fast_integrate", &bi)?;
+    // The unchecked kernel cannot refuse a shear model no solver applies (it would fly it
+    // unsheared), so the binding does, with the engine's own words.
+    if bi.enable_wind_shear {
+        if let Some(reason) =
+            ::ballistics_engine::wind_shear::unapplied_wind_shear_model_reason(&bi.wind_shear_model)
+        {
+            return Err(PyValueError::new_err(reason));
+        }
+    }
 
     let is = initial_state.as_array();
     let ap = atmo_params.as_array();

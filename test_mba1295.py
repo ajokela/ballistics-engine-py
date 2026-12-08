@@ -1422,6 +1422,30 @@ def test_wind_shear_models_the_solver_applies():
         TrajectorySolver(BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=model))).solve()
     check("power_law, logarithmic and none still fly, and so does a named model with shear off", True)
 
+    # fast_integrate calls an unchecked kernel that would fly these names unsheared, so the
+    # binding refuses them itself, with the engine's words.
+    init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
+    atm = np.array([0.0, 15.0, 1013.25, 1.0])
+    base = dict(load, enable_wind_shear=True)
+    for model, reason in (("ekman_spiral", "needs a geostrophic wind"), ("ekman", "needs a geostrophic wind"),
+                          ("custom_layers", "no input supplies the wind layers"),
+                          ("custom", "no input supplies the wind layers")):
+        try:
+            fast_integrate(dict(base, wind_shear_model=model), [(16.09344, 90.0, 2000.0)], 300.0, 0.0,
+                           init, (0.0, 1.5), atm)
+            check(f"fast_integrate refuses {model} with shear on", False, "no exception")
+        except ValueError as e:
+            check(f"fast_integrate refuses {model} with the engine's message",
+                  "is not applied to a trajectory" in str(e) and reason in str(e), str(e))
+    fast_integrate(dict(base, enable_wind_shear=False, wind_shear_model="ekman_spiral"),
+                   [(16.09344, 90.0, 2000.0)], 300.0, 0.0, init, (0.0, 1.5), atm)
+    zs = {}
+    for model in ("none", "power_law"):
+        r = fast_integrate(dict(base, wind_shear_model=model), [(16.09344, 90.0, 2000.0)], 300.0, 0.0,
+                           init, (0.0, 1.5), atm)
+        zs[model] = r["y"][2][-1]
+    check("fast_integrate: power_law still differs from none", zs["none"] != zs["power_law"], str(zs))
+
 
 def main():
     tests = [
