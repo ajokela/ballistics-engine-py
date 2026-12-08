@@ -1395,56 +1395,119 @@ def test_inputs_nothing_reads_are_refused():
 
 
 def test_wind_shear_models_the_solver_applies():
-    """Engine 0.52.0 refuses to fly a shear model no solver applies. Parsing still accepts the
-    CLI's names and aliases (an alias maps to its canonical name); flying ekman_spiral or
-    custom_layers with shear on raises with the engine's message; power_law and logarithmic fly."""
+    """Engine 0.52.0 flies ekman_spiral and custom_layers. Oracle: the CLI at engine 0.52.0,
+    `trajectory -v 2700 -b 0.475 -m 168 -d 0.308 --max-range N --wind-speed 10 --wind-direction D
+    --ignore-ground-impact --enable-wind-shear --wind-shear-model M`, in the CHANGELOG's numbers
+    (lateral in yards)."""
     print("test_wind_shear_models_the_solver_applies")
-    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
-            "bullet_diameter_inches": 0.308, "wind_speed": 16.09344, "wind_angle": 90.0}
+    load = {"bc": 0.475, "drag_model": "G1", "bullet_weight_grains": 168.0, "muzzle_velocity_fps": 2700.0,
+            "bullet_diameter_inches": 0.308, "sight_height_inches": 2.0, "muzzle_height_inches": 60.0,
+            "use_adaptive_rk45": True}
+
+    def lateral(extra, angle_deg, yards, wind=(10.0, 90.0), solver_wind=True):
+        bi = BallisticInputs.from_dict(dict(load, muzzle_angle=angle_deg, **extra))
+        w = WindConditions(*wind) if solver_wind and wind else None
+        sv = TrajectorySolver(bi, wind=w) if w else TrajectorySolver(bi)
+        sv.set_max_range(yards * 0.9144 * 1.02)
+        pts = sv.solve().points
+        i = [k for k, q in enumerate(pts) if q.x >= yards][0]
+        a, b = pts[i - 1], pts[i]
+        f = (yards - a.x) / (b.x - a.x)
+        return a.z + f * (b.z - a.z)
+
+    shear = lambda m, **kw: dict(enable_wind_shear=True, wind_shear_model=m, **kw)
+    # Aliases still parse to the canonical name.
     for alias, canon in (("ekman", "ekman_spiral"), ("Ekman-Spiral", "ekman_spiral"),
                          ("custom", "custom_layers"), ("CUSTOM-LAYERS", "custom_layers")):
         bi = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=alias))
-        check(f"{alias!r} still parses to {canon}", bi.wind_shear_model == canon, bi.wind_shear_model)
-    for model, reason in (("ekman_spiral", "needs a geostrophic wind that no input supplies"),
-                          ("ekman", "needs a geostrophic wind that no input supplies"),
-                          ("custom_layers", "no input supplies the wind layers it needs"),
-                          ("custom", "no input supplies the wind layers it needs")):
-        bi = BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=model))
-        try:
-            TrajectorySolver(bi).solve()
-            check(f"flying {model} with shear on is refused", False, "no exception")
-        except ValueError as e:
-            check(f"flying {model} with shear on is refused with the engine's message",
-                  "is not applied to a trajectory" in str(e) and reason in str(e), str(e))
-    # Shear off: the model is never applied, so the name is harmless.
-    TrajectorySolver(BallisticInputs.from_dict(dict(load, enable_wind_shear=False, wind_shear_model="ekman_spiral"))).solve()
-    for model in ("power_law", "logarithmic", "none"):
-        TrajectorySolver(BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model=model))).solve()
-    check("power_law, logarithmic and none still fly, and so does a named model with shear off", True)
+        check(f"{alias!r} parses to {canon}", bi.wind_shear_model == canon, bi.wind_shear_model)
 
-    # fast_integrate calls an unchecked kernel that would fly these names unsheared, so the
-    # binding refuses them itself, with the engine's words.
+    # Flat shot: inside the surface layer ekman_spiral IS logarithmic, exactly.
+    log2 = lateral(shear("logarithmic"), 2.0, 1200)
+    check("2 deg shot, logarithmic is the CLI's -4.6824 yd", abs(log2 - -4.6824) < 1e-3, str(log2))
+    for lat in (45.0, -45.0):
+        e = lateral(shear("ekman_spiral", latitude=lat), 2.0, 1200)
+        check(f"flat shot: ekman_spiral at {lat} equals logarithmic exactly", e == log2, f"{e!r} {log2!r}")
+
+    # Lofted shot (10 deg, 2500 yd, 10 mph headwind): veers in the north, backs in the south.
+    n = lateral(shear("ekman_spiral", latitude=45.0), 10.0, 2500, wind=(10.0, 0.0))
+    so = lateral(shear("ekman_spiral", latitude=-45.0), 10.0, 2500, wind=(10.0, 0.0))
+    lg = lateral(shear("logarithmic"), 10.0, 2500, wind=(10.0, 0.0))
+    check("lofted headwind: logarithmic lateral is 0", abs(lg) < 1e-6, str(lg))
+    check("lofted headwind, lat 45: the CLI's -1.2951 yd", abs(n - -1.2951) < 2e-3, str(n))
+    check("lofted headwind, lat -45: the CLI's +1.2951 yd", abs(so - 1.2951) < 2e-3, str(so))
+    cn = lateral(shear("ekman_spiral", latitude=45.0), 10.0, 2500)
+    check("lofted crosswind, lat 45: the CLI's -29.9140 yd", abs(cn - -29.9140) < 5e-3, str(cn))
+
+    # Ekman needs a latitude at least 5 degrees from the equator.
+    for kw, frag in (({}, "needs the latitude"), ({"latitude": 3.0}, "at least 5 degrees"),
+                     ({"latitude": -3.0}, "at least 5 degrees")):
+        try:
+            lateral(shear("ekman_spiral", **kw), 2.0, 1200)
+            check(f"ekman_spiral {kw or 'without latitude'} is refused", False, "no exception")
+        except ValueError as e:
+            check(f"ekman_spiral {kw or 'without latitude'} is refused with the engine's message",
+                  frag in str(e), str(e))
+
+    # custom_layers: the layers are the wind.
+    one = lateral(shear("custom_layers", wind_layers=[{"height_m": 33.0, "speed_mps": 4.4704, "direction_deg": 90.0}]),
+                  2.0, 1200, wind=None)
+    const = lateral({}, 2.0, 1200)
+    check("one layer equals a constant 10 mph wind", abs(one - const) < 1e-6, f"{one!r} {const!r}")
+    check("one layer is the CLI's -4.4077 yd", abs(one - -4.4077) < 1e-3, str(one))
+    two = lateral(shear("custom_layers", wind_layers=[
+        {"height_m": 0.0, "speed_mps": 4.4704, "direction_deg": 90.0},
+        {"height_m": 30.48, "speed_mps": 8.9408, "direction_deg": 90.0}]), 2.0, 1200, wind=None)
+    check("two layers (10 mph at 0 ft, 20 mph at 100 ft) are the CLI's -6.4038 yd", abs(two - -6.4038) < 2e-3, str(two))
+    for desc, kw, wind, frag in (
+            ("layers plus a wind", shear("custom_layers", wind_layers=[{"height_m": 0.0, "speed_mps": 4.0, "direction_deg": 90.0}]),
+             (10.0, 90.0), "entered wind"),
+            ("custom_layers without layers", shear("custom_layers"), None, "needs at least one wind layer"),
+            ("layers without the model", dict(enable_wind_shear=True, wind_shear_model="power_law",
+             wind_layers=[{"height_m": 0.0, "speed_mps": 4.0, "direction_deg": 90.0}]), None, "not custom_layers"),
+            ("an unknown model", None, None, "bogus")):
+        try:
+            if kw is None:
+                BallisticInputs.from_dict(dict(load, enable_wind_shear=True, wind_shear_model="bogus"))
+            else:
+                lateral(kw, 2.0, 1200, wind=wind)
+            check(f"{desc} is refused", False, "no exception")
+        except ValueError as e:
+            check(f"{desc} is refused", frag in str(e), str(e))
+    # Shear off: the name is harmless.
+    lateral(dict(enable_wind_shear=False, wind_shear_model="ekman_spiral"), 2.0, 1200)
+
+    # fast_integrate and derivatives are unchecked kernels: the binding validates first.
     init = np.array([0.0, 0.0, 0.0, 800.0, 0.0, 0.0])
     atm = np.array([0.0, 15.0, 1013.25, 1.0])
-    base = dict(load, enable_wind_shear=True)
-    for model, reason in (("ekman_spiral", "needs a geostrophic wind"), ("ekman", "needs a geostrophic wind"),
-                          ("custom_layers", "no input supplies the wind layers"),
-                          ("custom", "no input supplies the wind layers")):
+    fl = dict(load, enable_wind_shear=True)
+    segs = [(16.09344, 90.0, 2000.0)]
+    for desc, d, sg, frag in (
+            ("fast_integrate ekman without latitude", dict(fl, wind_shear_model="ekman_spiral"), segs, "needs the latitude"),
+            ("fast_integrate ekman at 3 degrees", dict(fl, wind_shear_model="ekman_spiral", latitude=3.0), segs, "at least 5 degrees"),
+            ("fast_integrate custom_layers without layers", dict(fl, wind_shear_model="custom_layers"), [], "needs at least one wind layer"),
+            ("fast_integrate layers plus segments", dict(fl, wind_shear_model="custom_layers",
+             wind_layers=[{"height_m": 0.0, "speed_mps": 4.0, "direction_deg": 90.0}]), segs, "entered wind")):
         try:
-            fast_integrate(dict(base, wind_shear_model=model), [(16.09344, 90.0, 2000.0)], 300.0, 0.0,
-                           init, (0.0, 1.5), atm)
-            check(f"fast_integrate refuses {model} with shear on", False, "no exception")
+            fast_integrate(d, sg, 300.0, 0.0, init, (0.0, 1.5), atm)
+            check(f"{desc} is refused", False, "no exception")
         except ValueError as e:
-            check(f"fast_integrate refuses {model} with the engine's message",
-                  "is not applied to a trajectory" in str(e) and reason in str(e), str(e))
-    fast_integrate(dict(base, enable_wind_shear=False, wind_shear_model="ekman_spiral"),
-                   [(16.09344, 90.0, 2000.0)], 300.0, 0.0, init, (0.0, 1.5), atm)
-    zs = {}
-    for model in ("none", "power_law"):
-        r = fast_integrate(dict(base, wind_shear_model=model), [(16.09344, 90.0, 2000.0)], 300.0, 0.0,
-                           init, (0.0, 1.5), atm)
-        zs[model] = r["y"][2][-1]
-    check("fast_integrate: power_law still differs from none", zs["none"] != zs["power_law"], str(zs))
+            check(f"{desc} is refused", frag in str(e), str(e))
+    def end_z(d, sg):
+        r = fast_integrate(d, sg, 300.0, 0.0, init, (0.0, 1.5), atm)
+        return r["y"][2][-1]
+    check("fast_integrate: power_law differs from none",
+          end_z(dict(fl, wind_shear_model="power_law"), segs) != end_z(dict(fl, wind_shear_model="none"), segs))
+    ek = end_z(dict(fl, wind_shear_model="ekman_spiral", latitude=45.0), segs)
+    lg2 = end_z(dict(fl, wind_shear_model="logarithmic"), segs)
+    check("fast_integrate: a short flat flight flies ekman_spiral as logarithmic", ek == lg2, f"{ek!r} {lg2!r}")
+    one_f = end_z(dict(fl, wind_shear_model="custom_layers",
+                       wind_layers=[{"height_m": 10.0, "speed_mps": 16.09344 / 3.6, "direction_deg": 90.0}]), [])
+    const_f = end_z(dict(load), segs)
+    check("fast_integrate: one layer equals a constant wind", abs(one_f - const_f) < 1e-4, f"{one_f!r} {const_f!r}")
+    check("fast_integrate: layers move the flight (they are not dropped)",
+          abs(end_z(dict(fl, wind_shear_model="custom_layers",
+                         wind_layers=[{"height_m": 0.0, "speed_mps": 8.0, "direction_deg": 90.0}]), [])) > 0.0)
 
 
 def main():

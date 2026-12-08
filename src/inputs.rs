@@ -130,7 +130,7 @@ pub(crate) const KNOWN_INPUT_KEYS: &[&str] = &[
     "enable_aerodynamic_jump", "enable_trajectory_sampling", "sample_interval",
     "sample_interval_m", "sight_height", "sight_height_inches", "muzzle_height",
     "muzzle_height_inches", "target_height", "target_height_inches", "cant_angle_degrees",
-    "temperature_supplied", "pressure_supplied",
+    "temperature_supplied", "pressure_supplied", "wind_layers",
 ];
 
 /// Levenshtein distance, early-exiting past `limit`.
@@ -188,9 +188,9 @@ pub(crate) fn zero_solve_inputs(bi: &RustBallisticInputs) -> RustBallisticInputs
     let mut z = bi.clone();
     z.shooting_angle = 0.0;
     z.cant_angle = 0.0;
-    z.enable_coriolis = false;
-    z.latitude = None;
-    z.shot_azimuth = 0.0;
+    // The engine's own rule: Coriolis, shot bearing and (unless the Ekman shear model reads it)
+    // the latitude are the shot's, not the zero's.
+    z.clear_shot_coriolis();
     z
 }
 
@@ -298,6 +298,48 @@ fn extract_bc_segments_data(data: &Bound<'_, PyAny>) -> PyResult<Vec<BCSegmentDa
         }
     }
     Ok(result)
+}
+
+/// `wind_layers`: a list of dicts `{"height_m", "speed_mps", "direction_deg"}` (metres above the
+/// ground, metres per second, the direction the wind comes FROM in degrees on the same shot-relative
+/// scale as `wind_angle`: 0 = headwind, 90 = from the right). The `custom_layers` wind shear model
+/// flies them; they are the wind, so they are refused beside a `wind_speed`.
+fn extract_wind_layers(d: &Bound<'_, PyDict>) -> PyResult<Vec<::ballistics_engine::wind_shear::WindLayer>> {
+    let Some(v) = d.get_item("wind_layers")? else { return Ok(Vec::new()) };
+    if v.is_none() {
+        return Ok(Vec::new());
+    }
+    let list = v.downcast::<PyList>().map_err(|_| {
+        PyTypeError::new_err("wind_layers must be a list of {height_m, speed_mps, direction_deg} dicts")
+    })?;
+    let mut out = Vec::with_capacity(list.len());
+    for (i, item) in list.iter().enumerate() {
+        let ld = item.downcast::<PyDict>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "wind_layers[{i}] must be a dict with height_m, speed_mps and direction_deg"
+            ))
+        })?;
+        for (k, _) in ld.iter() {
+            let k: String = k.extract()?;
+            if !matches!(k.as_str(), "height_m" | "speed_mps" | "direction_deg") {
+                return Err(PyValueError::new_err(format!(
+                    "wind_layers[{i}]: unknown key '{k}': a layer is {{height_m, speed_mps, direction_deg}} (metres, m/s, degrees)"
+                )));
+            }
+        }
+        let get = |key: &str| -> PyResult<f64> {
+            match ld.get_item(key)? {
+                Some(x) if !x.is_none() => x.extract(),
+                _ => Err(PyValueError::new_err(format!("wind_layers[{i}] needs {key}"))),
+            }
+        };
+        out.push(::ballistics_engine::wind_shear::WindLayer {
+            altitude_m: get("height_m")?,
+            speed_mps: get("speed_mps")?,
+            direction_deg: get("direction_deg")?,
+        });
+    }
+    Ok(out)
 }
 
 /// Optional String field (None when absent or Python None).
@@ -705,6 +747,7 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         bullet_model: opt_string(d, "bullet_model")?,
         enable_wind_shear,
         wind_shear_model,
+        wind_layers: extract_wind_layers(d)?,
         use_cluster_bc: false,
         bullet_cluster: None,
         custom_drag_table,

@@ -147,21 +147,18 @@ def main():
             "the flag was accepted but inert",
         )
 
-    print("\nekman_spiral and custom_layers are refused (engine 0.52.0): no solver applies them")
-    for model, reason in (
-        ("ekman_spiral", "needs a geostrophic wind that no input supplies"),
-        ("custom_layers", "no input supplies the wind layers it needs"),
-    ):
-        refused = json.loads(call("solve", lofted_request({"wind_shear_model": model})))
-        check(f"{model}: ok is False", refused.get("ok") is False, str(refused)[:400])
-        text = json.dumps(refused.get("error", {}))
-        check(
-            f"{model}: the engine's refusal names the model and why",
-            f"wind shear model '{model}' is not applied to a trajectory" in text and reason in text,
-            text[:500],
-        )
-        check(f"{model}: invalid_value at $.effects.wind_shear_model",
-              "invalid_value" in text and "$.effects.wind_shear_model" in text, text[:500])
+    print("\nekman_spiral and custom_layers are flown (engine 0.52.0)")
+    # Needs a latitude and layers respectively: the refusals are the engine's own.
+    ek = json.loads(call("solve", lofted_request({"wind_shear_model": "ekman_spiral"})))
+    check("ekman_spiral without a latitude is refused", ek.get("ok") is False and "latitude" in json.dumps(ek), str(ek)[:300])
+    cl = json.loads(call("solve", lofted_request({"wind_shear_model": "custom_layers"})))
+    check("custom_layers without layers is refused", cl.get("ok") is False and "layer" in json.dumps(cl), str(cl)[:300])
+    req = lofted_request({"wind_shear_model": "ekman_spiral"})
+    req["atmosphere"]["latitude_rad"] = 0.7853981633974483
+    ek = json.loads(call("solve", req))
+    check("ekman_spiral with a latitude flies", ek.get("ok") is True, str(ek)[:300])
+    check("no wind_shear_model_not_modeled warning",
+          "wind_shear_model_not_modeled" not in json.dumps(ek.get("result", {}).get("warnings", [])))
 
     print("\nthe other two bridge-only solve inputs reach the engine")
     # atmosphere.pressure_reference: "qnh" reads the given pressure as sea-level-corrected

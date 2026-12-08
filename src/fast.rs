@@ -82,14 +82,14 @@ pub fn fast_integrate<'py>(
     // ballistics-engine >= 0.16.0: fast_integrate reads bullet_mass as kg (SI).
     geometry_mass_to_si(&mut bi);
     refuse_powder_model("fast_integrate", &bi)?;
-    // The unchecked kernel cannot refuse a shear model no solver applies (it would fly it
-    // unsheared), so the binding does, with the engine's own words.
-    if bi.enable_wind_shear {
-        if let Some(reason) =
-            ::ballistics_engine::wind_shear::unapplied_wind_shear_model_reason(&bi.wind_shear_model)
-        {
-            return Err(PyValueError::new_err(reason));
-        }
+    // The unchecked kernel returns only the launch point for shear it cannot fly, so the
+    // binding validates first and raises the engine's own message.
+    ::ballistics_engine::wind_shear::validate_wind_shear_inputs(&bi)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if !bi.wind_layers.is_empty() && wind_segments.iter().any(|w| w.0 != 0.0) {
+        return Err(PyValueError::new_err(
+            ::ballistics_engine::wind_shear::WindShearError::LayersWithEnteredWind.to_string(),
+        ));
     }
 
     let is = initial_state.as_array();
@@ -218,14 +218,18 @@ pub fn derivatives<'py>(
     let mut bi = ballistic_inputs_from_dict(inputs)?;
     geometry_mass_to_si(&mut bi);
 
+    ::ballistics_engine::wind_shear::validate_wind_shear_inputs(&bi)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if !bi.wind_layers.is_empty() && wind_segments.iter().any(|w| w.0 != 0.0) {
+        return Err(PyValueError::new_err(
+            ::ballistics_engine::wind_shear::WindShearError::LayersWithEnteredWind.to_string(),
+        ));
+    }
     let wind_vector = if bi.enable_wind_shear && bi.wind_shear_model != "none" {
         let mut profile = WindShearProfile {
-            model: match bi.wind_shear_model.as_str() {
-                "logarithmic" => WindShearModel::Logarithmic,
-                "power_law" => WindShearModel::PowerLaw,
-                "ekman_spiral" => WindShearModel::EkmanSpiral,
-                _ => WindShearModel::None,
-            },
+            model: WindShearModel::from_name(&bi.wind_shear_model).unwrap_or(WindShearModel::None),
+            latitude_deg: bi.latitude,
+            custom_layers: bi.wind_layers.clone(),
             ..Default::default()
         };
         if !wind_segments.is_empty() {

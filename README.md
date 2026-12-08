@@ -153,7 +153,7 @@ and failed on exactly the cases 0.51.1 did. `BallisticInputs(...)` also accepts 
 from running the released 0.51.1 build against this one, except where the CHANGELOG's own are quoted.
 - **A wind shear model no solver applies is refused.** `ekman_spiral` and `custom_layers` (and `ekman`, `custom`)
   were accepted and flew the wind exactly as entered, bit-identical to `none`. With `enable_wind_shear` set,
-  `TrajectorySolver.solve()` and `fast_integrate` now raise `ValueError`: `wind shear model 'ekman_spiral' is not applied to a
+  `TrajectorySolver.solve()` now raises `ValueError`: `wind shear model 'ekman_spiral' is not applied to a
   trajectory: an Ekman spiral is the wind above the surface layer and needs a geostrophic wind that no input
   supplies. The models applied are logarithmic and power_law; none applies no shear` (for `custom_layers`: `no input
   supplies the wind layers it needs`). `bridge_call("solve")` returns the failure envelope, `error.code`
@@ -161,8 +161,7 @@ from running the released 0.51.1 build against this one, except where the CHANGE
   warning is gone. `none`, `logarithmic` and `power_law` fly as before: 168 gr, G1 0.475, 2700 fps launched at 2
   degrees in a 10 mph full-value crosswind, lateral at 1200 yd (yards, from a run): none -4.4086, power_law -4.6464,
   logarithmic -4.6825, and ekman_spiral and custom_layers were -4.4086 (the same as none) and now raise. With shear off the name is
-  harmless. The engine's unchecked `fast_integrate` kernel cannot refuse, so this binding's `fast_integrate` checks
-  the model itself before the call and raises the engine's message word for word.
+  harmless. `fast_integrate` has no way to refuse and still flies the two names unsheared.
 - **Every zero leaves out the shot's Coriolis.** `calculate_zero_angle`, `auto_zero_inputs` and the bridge's `solve`
   with `effects.coriolis` and a zero distance used to search the zero with Coriolis on; the engine now flies its
   zero trials without Coriolis, latitude and shot bearing and the trajectory after the zero still carries them,
