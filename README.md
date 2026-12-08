@@ -171,6 +171,20 @@ from running the released 0.51.1 build against this one, except where the CHANGE
     `atmosphere.latitude_rad` for Ekman, and the `wind_shear_model_not_modeled` warning is gone.
   - `fast_integrate` and `derivatives` call engine kernels that return only the launch point for shear they cannot
     fly, so this binding validates first and raises the same messages.
+- **Wind segments with shear now get the shear.** A `TrajectorySolver` given `set_wind_segments` dropped the shear
+  model: with `enable_wind_shear` on, `power_law`, `logarithmic` and `ekman_spiral` all flew the segments' wind as
+  entered, the same as `none`. The solver now applies the shear to each segment's wind, read as the wind at 10 m, as
+  `fast_integrate` with segments already did. The CLI refuses `--wind-segment` with shear, so there is no CLI number
+  to match. From a run of 0.51.1 against this release (168 gr, G1 0.475, 2700 fps, launched at 2 degrees, lateral at
+  1200 yd in yards):
+  - one segment, 10 mph (16.09344 km/h) from 90 degrees for the whole flight: -4.4086 under every model before;
+    now -4.6464 under `power_law` and -4.6825 under `logarithmic` (and `ekman_spiral` at latitude 45, which a shot this
+    flat reads as `logarithmic`). Shear off or `none` is unchanged at -4.4086.
+  - 10 mph to 600 yd (548.64 m), then 20 mph: -5.9506 under every model before; now -6.3563 under `power_law` and
+    -6.4164 under `logarithmic`. Shear off or `none` reads -5.9523; that 0.0017 yd is the adaptive RK45 default
+    above (0.51.1 with `use_adaptive_rk45=True` gives -5.9523 too), not the shear.
+
+  Code that turned shear on beside segments and relied on it doing nothing should turn it off.
 - **Every zero leaves out the shot's Coriolis.** `calculate_zero_angle`, `auto_zero_inputs` and the bridge's `solve`
   with `effects.coriolis` and a zero distance used to search the zero with Coriolis on; the engine now flies its
   zero trials without Coriolis, latitude (kept when `ekman_spiral` reads it) and shot bearing and the trajectory after the zero still carries them,
