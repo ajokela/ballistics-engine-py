@@ -25,7 +25,7 @@ import sys
 import ballistics_engine
 from ballistics_engine import bridge_call
 
-EXPECTED_ENGINE_VERSION = "0.52.0"
+EXPECTED_ENGINE_VERSION = "0.53.0"
 
 FAILURES = []
 
@@ -195,6 +195,56 @@ def main():
         bc5d_error.get("path") == "$.corrections.bc5d_table_path",
         json.dumps(bc5d_error)[:300],
     )
+
+    print("\nengine 0.53.0 changes the bridge carries")
+    # solve-json and card requests read a drag model in any case: 0.52.0 refused "g7" in a solve
+    # and "G7" in a card request.
+    lower = lofted_request({})
+    lower["projectile"]["drag_model"] = "g7"
+    upper = lofted_request({})
+    lo, up = json.loads(call("solve", lower)), json.loads(call("solve", upper))
+    check("solve reads drag_model 'g7' as 'G7'", lo.get("ok") is True and lo.get("result") == up.get("result"),
+          str(lo)[:300])
+    # The card range table reads every column from the flight through the wind: a headwind slows
+    # the bullet and drops it (0.52.0 flew drop, velocity, energy and time without the wind).
+    # Oracle: the 0.53.0 CLI's `range-table --velocity 2650 --bc 0.262 --drag-model g7 --mass 175
+    # --diameter 0.308 --sight-height 1.5 --zero-distance 100 --wind-speed 20 --wind-direction D
+    # --start 200 --end 1000 --step 400 -o json` at 1000 yd: drop 395.1616 in and 1172.8753 fps
+    # from 0 deg, 379.7895 in and 1230.7007 fps from 180 deg (0.52.0: 387.2560 in, 1202.0974 fps
+    # for both).
+    card = {"units": "imperial", "muzzle_velocity": 2650.0, "ballistic_coefficient": 0.262, "mass": 175.0,
+            "diameter": 0.308, "drag_model": "G7", "sight_height": 1.5, "zero_distance": 100.0,
+            "wind_speed": 20.0, "start": 200.0, "end": 1000.0, "step": 400.0}
+    for direction, drop, velocity in ((0.0, 395.1615768539296, 1172.875304300595),
+                                      (180.0, 379.7894742239976, 1230.7007162265063)):
+        out = json.loads(call("card.range_table", dict(card, wind_direction_deg=direction)))
+        row = out.get("result", {}).get("rows", [{}])[-1] if out.get("ok") else {}
+        check(f"card.range_table, 20 mph from {direction:.0f} deg: the CLI's 1000 yd drop and velocity",
+              row.get("range") == 1000.0 and abs(row.get("drop_linear", 0.0) - drop) < 1e-4
+              and abs(row.get("velocity", 0.0) - velocity) < 1e-4, str(out)[:400])
+    # A flight carried above the modelled atmosphere is solve_failed naming the speeds, not an
+    # invalid_value at $.atmosphere.temperature_k blaming the station temperature (0.52.0).
+    absurd = lofted_request({})
+    absurd["rifle"]["muzzle_velocity_mps"] = 1e9
+    absurd["shot"] = {"max_range_m": 1e6, "muzzle_angle_rad": 0.5}
+    absurd["wind"] = {}
+    err = json.loads(call("solve", absurd)).get("error", {}).get("details", {}).get("error", {})
+    check("a 1e9 m/s flight is solve_failed naming its speeds",
+          err.get("code") == "solve_failed" and err.get("path") is None
+          and err.get("message") == "trajectory failed: at a muzzle velocity of 1.000e9 m/s and a wind of 0.0 m/s "
+          "the flight leaves the modelled atmosphere, which ends 84000 m above mean sea level (check the muzzle "
+          "velocity, the wind and their units)", json.dumps(err)[:400])
+
+    # A metric profile without temperature or pressure reads 15 degC and 1013.25 hPa, its own unit
+    # system's omitted defaults (0.52.0 read 59 and 29.92, and profile.validate called it invalid).
+    doc = {"name": "p", "velocity": 800.0, "bc": 0.3, "mass": 10.0, "diameter": 7.8, "drag_model": "G7",
+           "units": "metric"}
+    norm = json.loads(call("profile.normalize", doc)).get("result", {}).get("profile", {})
+    check("profile.normalize: a metric profile's omitted air is 15 degC / 1013.25 hPa",
+          norm.get("temperature") == 15.0 and norm.get("pressure") == 1013.25, str(norm)[:300])
+    valid = json.loads(call("profile.validate", doc)).get("result", {})
+    check("profile.validate: that profile is valid", valid.get("valid") is True and valid.get("warnings") == [],
+          str(valid)[:300])
 
     print("\nerrors come back IN the envelope, not as exceptions")
     for name, raw in (

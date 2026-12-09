@@ -168,7 +168,9 @@ pub fn compute_spin_drift(
     }
     let velocity_mps = 600.0;
     let muzzle_velocity_mps = 850.0;
-    let spin_rate_rad_s = (muzzle_velocity_mps * 39.37 / twist_rate) * 2.0 * std::f64::consts::PI;
+    let spin_rate_rad_s = (muzzle_velocity_mps * ::ballistics_engine::constants::INCHES_PER_METER / twist_rate)
+        * 2.0
+        * std::f64::consts::PI;
     let caliber_m = 0.00308;
     let mass_kg = 0.0108;
     let air_density = 1.225;

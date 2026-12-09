@@ -591,6 +591,15 @@ pub(crate) fn ballistic_inputs_and_presence_from_dict(
     Ok((inputs, presence))
 }
 
+/// The refusal of `enable_coriolis` without a `latitude`, in this binding's key names: the engine
+/// applies Coriolis only with a latitude, so the flag alone flew no Coriolis and said nothing.
+/// Engine 0.53.0 refuses the CLI's `--enable-coriolis` without `--latitude` the same way
+/// (`terminal_commands::CORIOLIS_NEEDS_LATITUDE`).
+pub(crate) const CORIOLIS_NEEDS_LATITUDE: &str =
+    "enable_coriolis needs latitude: the Coriolis deflection follows from the latitude, which has \
+     no default; add latitude in degrees (and shot_direction in degrees, else the shot is taken \
+     as due north)";
+
 /// Build a full engine `BallisticInputs` from an inputs dict, accepting BOTH the rich
 /// ballistics_rust-derived keys and the legacy `PyBallisticInputs` imperial keys (see the
 /// module doc comment for the full alias table and unit conventions). No fields are
@@ -601,6 +610,15 @@ pub(crate) fn ballistic_inputs_and_presence_from_dict(
 /// returned struct cannot say whether they were given; an entry point that flies them uses
 /// `ballistic_inputs_and_presence_from_dict` instead.
 pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<RustBallisticInputs> {
+    ballistic_inputs_from_dict_sampling(d, &[])
+}
+
+/// `ballistic_inputs_from_dict` for a Monte Carlo base dict: `sampled_keys` are the parameter
+/// names the caller sets per run, so a sampled `latitude` is a latitude the dict gives.
+pub(crate) fn ballistic_inputs_from_dict_sampling(
+    d: &Bound<'_, PyDict>,
+    sampled_keys: &[String],
+) -> PyResult<RustBallisticInputs> {
     warn_unknown_keys(d.py(), d, "inputs dict", KNOWN_INPUT_KEYS)?;
     require_drag_model_with_bc(d)?;
     macro_rules! opt {
@@ -651,6 +669,13 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         _ => None,
     };
     let enable_advanced_effects: bool = opt!("enable_advanced_effects", false);
+    // Coriolis is independent of advanced effects (engine 0.21.2+): default to the
+    // historical derivation, but let callers request Coriolis-only via the dict key. A request
+    // with no latitude, given or sampled, is refused: it flew no Coriolis.
+    let enable_coriolis: bool = opt!("enable_coriolis", enable_advanced_effects && latitude.is_some());
+    if enable_coriolis && latitude.is_none() && !sampled_keys.iter().any(|k| k == "latitude") {
+        return Err(PyValueError::new_err(CORIOLIS_NEEDS_LATITUDE));
+    }
 
     let bc_segments = match d.get_item("bc_segments")? {
         Some(s) if !s.is_none() => {
@@ -713,9 +738,7 @@ pub(crate) fn ballistic_inputs_from_dict(d: &Bound<'_, PyDict>) -> PyResult<Rust
         latitude,
         enable_advanced_effects,
         enable_magnus: enable_advanced_effects,
-        // Coriolis is independent of advanced effects (engine 0.21.2+): default to the
-        // historical derivation, but let callers request Coriolis-only via the dict key.
-        enable_coriolis: opt!("enable_coriolis", enable_advanced_effects && latitude.is_some()),
+        enable_coriolis,
         is_twist_right,
         shooting_angle,
         azimuth_angle: 0.0,

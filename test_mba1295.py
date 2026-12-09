@@ -723,9 +723,15 @@ def _y_in_at(points, x_yd):
 def test_trajectory_solver_auto_zero_and_drop_inches():
     """auto_zero zeroes on the LINE OF SIGHT at zero_distance_yards. The CLI numbers are
     `ballistics trajectory -v 2650 -b BC -m 175 -d 0.308 --sight-height 1.5 --drag-model G
-    --auto-zero 100 --max-range 700 --full --ignore-ground-impact -o json` (0.51.0, run with an
-    empty HOME), drop = (muzzle height + sight height) - y at 100 / 300 / 600 yd. The v0.51.0
-    default-flight numbers are what the released binding returned for the same inputs."""
+    --auto-zero 100 --max-range 700 --full --ignore-ground-impact -o json` (0.53.0, run with an
+    empty HOME), drop = (muzzle height + sight height) - y at 300 / 600 yd. Re-baselined from the
+    0.51.0 CLI's 14.8259 / 96.8052 (G7) and 14.9266 / 98.0452 (G1): the 0.52.0 CLI gave 14.8307 /
+    96.8092 and 14.9312 / 98.0464, and 0.53.0's omitted imperial pressure (1013.25 hPa, was
+    1013.2079) and exact unit factors move them to these. The default-flight numbers are the 0.53.0
+    CLI's level-bore flight without `--auto-zero` and with `--bore-height 0` (the binding's 0 in
+    bore), y at 100 / 300 / 600 yd, which this binding reproduces bit for bit; they were
+    -2.592168721885326 / -25.60855352656278 / -119.87047863605216 (G7) in the v0.51.0 binding and the
+    0.52.0 CLI, which flew 1013.2079 hPa."""
     print("test_trajectory_solver_auto_zero_and_drop_inches")
     load = {
         "bullet_weight_grains": 175.0,
@@ -736,20 +742,20 @@ def test_trajectory_solver_auto_zero_and_drop_inches():
         "use_adaptive_rk45": True,  # the CLI's integrator
     }
     cases = [
-        # model, bc, CLI drop at 300 / 600 yd, v0.51.0 default-flight y at 100 / 300 / 600 yd
-        ("G7", 0.262, (14.8259, 96.8052), (-2.592168721885326, -25.60855352656278, -119.87047863605216)),
-        ("G1", 0.505, (14.9266, 98.0452), (-2.5958746177448533, -25.72555089231951, -121.1408573812787)),
+        # model, bc, CLI drop at 300 / 600 yd, CLI default-flight y at 100 / 300 / 600 yd (0.53.0)
+        ("G7", 0.262, (14.8309, 96.8109), (-2.592173624053044, -25.60871125461281, -119.87215899904405)),
+        ("G1", 0.505, (14.9314, 98.0482), (-2.595879676131623, -25.725714003561045, -121.14259888967298)),
     ]
-    for model, bc, cli_drop, v0510_y in cases:
+    for model, bc, cli_drop, cli_level_y in cases:
         d = dict(load, drag_model=model, bc=bc)
         inputs = BallisticInputs.from_dict(d)
 
         off = TrajectorySolver(inputs)
         off.set_max_range(700.0)
         r_off = off.solve()
-        # Default flight: unchanged from v0.51.0 (a level bore), y untouched.
-        for x, want in zip((100.0, 300.0, 600.0), v0510_y):
-            check(f"{model} default flight y at {x:.0f} yd is v0.51.0's",
+        # Default flight: a level bore, y untouched, the CLI's `--bore-height 0` flight.
+        for x, want in zip((100.0, 300.0, 600.0), cli_level_y):
+            check(f"{model} default flight y at {x:.0f} yd is the CLI's",
                   abs(_y_in_at(r_off.points, x) - want) < 1e-6, f"{_y_in_at(r_off.points, x)} vs {want}")
         # drop_inches is measured from the line of sight: sight height minus y.
         p = r_off.points[40]
@@ -830,8 +836,10 @@ def _y_at(points, x_yd, key="y"):
 def test_defaults_are_the_clis():
     """An input left out gives the CLI's answer. The numbers are the CLI's own, `ballistics
     trajectory -v 2650 -b 0.262 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact
-    -o json` (CLI built from engine 0.52.0 work 5e80c41, run with an empty HOME; the 0.51.0 CLI
-    gives the same), bullet height relative to the bore in inches, and `ballistics zero ...
+    -o json` (the 0.53.0 CLI, run with an empty HOME; re-baselined from the 0.52.0 CLI's -2.7102 /
+    -29.905 / -173.3483 / -568.9083, which flew an omitted imperial pressure as 1013.2079 hPa where
+    0.53.0 flies 1013.25, as this binding now does), bullet height relative to the bore in inches,
+    and `ballistics zero ...
     --target-distance 100`. The CLI's bore is 60 in up and the engine flies denser air lower,
     so the Python load sets muzzle_height_inches=60 to compare like with like: that is the one
     default this binding keeps (0), and it moves the 900 yd drop by 0.084 in. Agreement is
@@ -844,7 +852,7 @@ def test_defaults_are_the_clis():
         "muzzle_velocity_fps": 2650.0,
         "bullet_diameter_inches": 0.308,
     }
-    cli_y = [-2.7102, -29.905, -173.3483, -568.9083]  # at 100 / 300 / 600 / 900 yd, G1, level bore
+    cli_y = [-2.7102, -29.9054, -173.354, -568.9325]  # at 100 / 300 / 600 / 900 yd, G1, level bore
 
     # Class API, nothing but the load: G1, adaptive RK45, 1000 yd.
     bi = BallisticInputs(**load)
@@ -886,11 +894,12 @@ def test_defaults_are_the_clis():
           abs(_drop_at(z.solve().points, 100.0)) < 0.01)
 
     # Twist and length left out: the engine's Miller-inverse twist and mass-based length, so
-    # the spin drift is the CLI's `--enable-spin-drift` one (0.8241 in at 300 yd, 14.3408 at 900).
+    # the spin drift is the CLI's `--enable-spin-drift` one (0.8241 in at 300 yd, 14.341 at 900;
+    # the 0.52.0 CLI gave 14.3408).
     sp = TrajectorySolver(BallisticInputs.from_dict(dict(dd, use_enhanced_spin_drift=True))).solve()
     got = [_y_at(sp.points, x, "z") for x in (300.0, 900.0)]
     check("spin drift with the twist and length left out is the CLI's",
-          abs(got[0] - 0.8241) < 1e-3 and abs(got[1] - 14.3408) < 1e-3, f"{got} vs CLI [0.8241, 14.3408]")
+          abs(got[0] - 0.8241) < 1e-3 and abs(got[1] - 14.341) < 1e-3, f"{got} vs CLI [0.8241, 14.341]")
     check("the class API estimates the same twist and length as the dict",
           abs(bi.twist_rate_inches - bd.twist_rate_inches) < 1e-12
           and abs(bi.bullet_length_inches - bd.bullet_length_inches) < 1e-12,
@@ -903,8 +912,9 @@ def test_defaults_are_the_clis():
           abs(given.twist_rate_inches - 9.0) < 1e-12 and abs(given.bullet_length_inches - 1.3) < 1e-12)
 
     # Powder model switched on alone: 1 fps per degF from 70 degF, as `--use-powder-sensitivity`.
-    # CLI at 95 degF: bullet height relative to the bore 300 / 600 yd.
-    cli_pw = [-28.7651, -161.7597]
+    # CLI at 95 degF: bullet height relative to the bore 300 / 600 yd (0.53.0; 0.52.0 gave -28.7651 /
+    # -161.7597 at 1013.2079 hPa).
+    cli_pw = [-28.7654, -161.7646]
     pd = dict(dd, use_powder_sensitivity=True, temperature=35.0)  # the dict reads degC
     rp = TrajectorySolver(BallisticInputs.from_dict(pd),
                           atmosphere=AtmosphericConditions(temperature_f=95.0)).solve()
@@ -927,21 +937,22 @@ def test_defaults_are_the_clis():
 def test_drag_model_names():
     """Every drag model the engine has flies its own drag, equal to `ballistics trajectory
     -v 2650 -b 0.4 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact --drag-model <m>`
-    (CLI built from engine 0.52.0 work 5e80c41, empty HOME), bullet height relative to the bore
+    (the 0.53.0 CLI, empty HOME; re-baselined from the 0.52.0 CLI, which flew 1013.2079 hPa where
+    0.53.0 flies 1013.25: G1 at 900 yd was -384.6537), bullet height relative to the bore
     at 100 / 300 / 600 / 900 yd, to 1e-3 in (the CLI prints 4 places; the 60 in bore makes the
     two frames identical). Names parse as the engine's `DragModel::from_str` does:
     case-insensitive, nothing matched as a substring."""
     print("test_drag_model_names")
     cli = {
-        "G1": [-2.6279, -26.7963, -133.146, -384.6537],
-        "G2": [-2.5486, -24.2668, -106.5966, -265.8694],
-        "G5": [-2.5712, -24.9609, -113.5197, -295.439],
-        "G6": [-2.5596, -24.6244, -110.3353, -282.4841],
-        "G7": [-2.5517, -24.3563, -107.3123, -268.115],
-        "G8": [-2.5561, -24.5056, -108.9806, -276.0797],
-        "GI": [-2.6334, -26.9498, -134.2432, -386.8521],
-        "GS": [-2.7507, -31.1606, -183.898, -613.2018],
-        "RA4": [-2.619, -26.422, -127.574, -353.5384],
+        "G1": [-2.6279, -26.7965, -133.1486, -384.6663],
+        "G2": [-2.5486, -24.2669, -106.5974, -265.873],
+        "G5": [-2.5712, -24.961, -113.521, -295.4447],
+        "G6": [-2.5596, -24.6245, -110.3364, -282.489],
+        "G7": [-2.5518, -24.3564, -107.3132, -268.1187],
+        "G8": [-2.5561, -24.5057, -108.9816, -276.084],
+        "GI": [-2.6334, -26.95, -134.2458, -386.8645],
+        "GS": [-2.7507, -31.161, -183.9041, -613.2307],
+        "RA4": [-2.619, -26.4222, -127.576, -353.5481],
     }
     load = {"bc": 0.4, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
@@ -993,10 +1004,12 @@ def test_drag_model_names():
 def test_powder_model_reads_the_flown_air_temperature():
     """One temperature drives both the air and the powder, as the CLI's `--temperature`. CLI
     `trajectory -v 2650 -b 0.262 -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact
-    --temperature 95 --use-powder-sensitivity` has muzzle velocity 2675.0 fps (2650 + 1 fps per
-    degF from 70) and bore y -28.7651 / -161.7597 in at 300 / 600 yd; with `--auto-zero 100` it
-    is 2.0004 / -14.8234 / -133.8741 in at 100 / 300 / 600 yd. The dict's own `temperature`
-    (-20 C, 15 C, 35 C, absent) must make no difference. 1e-3 in, 1e-6 fps."""
+    --temperature 95 --use-powder-sensitivity` (0.53.0) has muzzle velocity 2675.0 fps (2650 + 1 fps
+    per degF from 70) and bore y -28.7654 / -161.7646 in at 300 / 600 yd; with `--auto-zero 100` it
+    is 2.0004 / -14.8237 / -133.879 in at 100 / 300 / 600 yd. Re-baselined from the 0.52.0 CLI's
+    -28.7651 / -161.7597 and 2.0004 / -14.8234 / -133.8741, flown at 1013.2079 hPa where 0.53.0
+    flies 1013.25. The dict's own `temperature` (-20 C, 15 C, 35 C, absent) must make no
+    difference. 1e-3 in, 1e-6 fps."""
     print("test_powder_model_reads_the_flown_air_temperature")
     load = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0,
@@ -1013,9 +1026,9 @@ def test_powder_model_reads_the_flown_air_temperature():
         check(f"muzzle velocity at 95 F is the CLI's 2675 fps (dict temperature {tk})",
               abs(r.points[0].velocity_fps - 2675.0) < 1e-6, f"{r.points[0].velocity_fps}")
         check(f"95 F flight with the powder model is the CLI's (dict temperature {tk})",
-              abs(got[1] + 28.7651) < 1e-3 and abs(got[2] + 161.7597) < 1e-3, f"{got}")
+              abs(got[1] + 28.7654) < 1e-3 and abs(got[2] + 161.7646) < 1e-3, f"{got}")
         _, got = flown(d, auto_zero=True)
-        want = [2.0004, -14.8234, -133.8741]
+        want = [2.0004, -14.8237, -133.879]
         check(f"95 F auto_zero flight with the powder model is the CLI's (dict temperature {tk})",
               all(abs(g - w) < 1e-3 for g, w in zip(got, want)), f"{got} vs CLI {want}")
 
@@ -1035,16 +1048,17 @@ def test_auto_zero_is_the_rifles_zero_on_a_level_range():
     `trajectory --auto-zero 100` (it builds zero_inputs from scratch) and the browser do; the
     flight then flies the full inputs at that angle. CLI numbers (`trajectory -v 2650 -b 0.262
     -m 175 -d 0.308 --max-range 1000 --full --ignore-ground-impact --auto-zero 100 -o json`,
-    cli052, empty HOME; bore 60 in): bullet height above the bore line in inches and lateral
-    offset at 100 / 300 / 600 yd. 1e-3 in. Only the Coriolis case moves from the old code; the
+    the 0.53.0 CLI, empty HOME; bore 60 in): bullet height above the bore line in inches and lateral
+    offset at 100 / 300 / 600 yd. 1e-3 in. Re-baselined from the 0.52.0 CLI (level: 2.0029 /
+    -15.7655 / -145.0664), which flew 1013.2079 hPa where 0.53.0 flies 1013.25. Only the Coriolis case moves from the old code; the
     slope and cant cases are regression pins (the engine's solver already ignores both)."""
     print("test_auto_zero_is_the_rifles_zero_on_a_level_range")
     cases = {
-        "level": ({}, [2.0029, -15.7655, -145.0664], [0.0, 0.0, 0.0]),
-        "shooting angle 20": ({"shooting_angle_degrees": 20.0}, [2.1665, -13.984, -134.9413], [0.0, 0.0, 0.0]),
-        "cant 10": ({"cant_angle_degrees": 10.0}, [1.9617, -15.95, -145.4657], [0.4711, 2.108, 4.5633]),
+        "level": ({}, [2.0029, -15.7659, -145.0721], [0.0, 0.0, 0.0]),
+        "shooting angle 20": ({"shooting_angle_degrees": 20.0}, [2.1664, -13.9844, -134.9467], [0.0, 0.0, 0.0]),
+        "cant 10": ({"cant_angle_degrees": 10.0}, [1.9617, -15.9504, -145.4714], [0.4711, 2.108, 4.5633]),
         "Coriolis lat 45 east": ({"enable_coriolis": True, "latitude": 45.0, "shot_direction": 90.0},
-                                 [2.0249, -15.5475, -144.0365], [0.022, 0.218, 1.0297]),
+                                 [2.0249, -15.5479, -144.0422], [0.022, 0.218, 1.0298]),
     }
     base = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
@@ -1142,10 +1156,12 @@ def test_strict_string_inputs():
 
 
 def test_inputs_are_not_silently_ignored():
-    """A dict key the solver used to drop is flown. CLI `trajectory ... --wind-speed 10
-    --wind-direction 90` has bore y -29.9051 / -173.3497 and lateral -14.4602 / -71.406 in at
-    300 / 600 yd (bore 60 in, 1e-3 in); `--temperature 95` has -29.352 / -165.1847 (the CLI's
-    pressure is 1013.25 hPa, the typed class default 29.92 inHg = 1013.2 hPa, so that pin is 0.01 in)."""
+    """A dict key the solver used to drop is flown. The 0.53.0 CLI's `trajectory ... --wind-speed 10
+    --wind-direction 90` has bore y -29.9055 / -173.3555 and lateral -14.461 / -71.41 in at
+    300 / 600 yd (bore 60 in, 1e-3 in); `--temperature 95` has -29.3523 / -165.1898. Re-baselined
+    from the 0.52.0 CLI's -29.9051 / -173.3497, -14.4602 / -71.406 and -29.352 / -165.1847, which
+    flew an omitted imperial pressure as 1013.2079 hPa: the temperature pin, whose dict flies
+    1013.25 hPa, was 0.01 in for that, and is 1e-3 in now that both fly 1013.25."""
     print("test_inputs_are_not_silently_ignored")
     load = {"bc": 0.262, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
             "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
@@ -1154,8 +1170,8 @@ def test_inputs_are_not_silently_ignored():
     gy = [_y_at(r.points, x) - 60.0 for x in (300.0, 600.0)]
     gz = [_y_at(r.points, x, "z") for x in (300.0, 600.0)]
     check("a dict wind_speed / wind_angle is flown by TrajectorySolver (the CLI's crosswind)",
-          all(abs(a - b) < 1e-3 for a, b in zip(gy, [-29.9051, -173.3497]))
-          and all(abs(a - b) < 1e-3 for a, b in zip(gz, [-14.4602, -71.406])), f"{gy} {gz}")
+          all(abs(a - b) < 1e-3 for a, b in zip(gy, [-29.9055, -173.3555]))
+          and all(abs(a - b) < 1e-3 for a, b in zip(gz, [-14.461, -71.41])), f"{gy} {gz}")
     r2 = TrajectorySolver(BallisticInputs.from_dict(load), wind=WindConditions(10.0, 90.0)).solve()
     check("the dict wind equals the same WindConditions argument",
           abs(_y_at(r.points, 600.0, "z") - _y_at(r2.points, 600.0, "z")) < 1e-9)
@@ -1166,8 +1182,9 @@ def test_inputs_are_not_silently_ignored():
     r = TrajectorySolver(BallisticInputs.from_dict(dict(load, temperature=35.0))).solve()
     gy = [_y_at(r.points, x) - 60.0 for x in (300.0, 600.0)]
     check("a dict temperature is the air TrajectorySolver flies (CLI --temperature 95)",
-          all(abs(a - b) < 1e-2 for a, b in zip(gy, [-29.352, -165.1847])), f"{gy}")
-    typed = AtmosphericConditions(temperature_f=95.0, pressure_inhg=1013.25 / 33.8639)
+          all(abs(a - b) < 1e-3 for a, b in zip(gy, [-29.3523, -165.1898])), f"{gy}")
+    # The class's omitted pressure is the dict's 1013.25 hPa (engine 0.53.0).
+    typed = AtmosphericConditions(temperature_f=95.0)
     r2 = TrajectorySolver(BallisticInputs.from_dict(load), atmosphere=typed).solve()
     check("the dict temperature equals the same AtmosphericConditions argument",
           abs(_y_at(r.points, 600.0) - _y_at(r2.points, 600.0)) < 1e-6)
@@ -1395,10 +1412,11 @@ def test_inputs_nothing_reads_are_refused():
 
 
 def test_wind_shear_models_the_solver_applies():
-    """Engine 0.52.0 flies ekman_spiral and custom_layers. Oracle: the CLI at engine 0.52.0,
+    """Engine 0.52.0 flies ekman_spiral and custom_layers. Oracle: the CLI at engine 0.53.0,
     `trajectory -v 2700 -b 0.475 -m 168 -d 0.308 --max-range N --wind-speed 10 --wind-direction D
-    --ignore-ground-impact --enable-wind-shear --wind-shear-model M`, in the CHANGELOG's numbers
-    (lateral in yards)."""
+    --ignore-ground-impact --enable-wind-shear --wind-shear-model M` (lateral in yards).
+    Re-baselined from the 0.52.0 CHANGELOG's -4.6824, -29.9140, -4.4077 and -6.4038, flown at
+    1013.2079 hPa where 0.53.0 flies 1013.25; the lofted headwind's 1.2951 did not move."""
     print("test_wind_shear_models_the_solver_applies")
     load = {"bc": 0.475, "drag_model": "G1", "bullet_weight_grains": 168.0, "muzzle_velocity_fps": 2700.0,
             "bullet_diameter_inches": 0.308, "sight_height_inches": 2.0, "muzzle_height_inches": 60.0,
@@ -1424,7 +1442,7 @@ def test_wind_shear_models_the_solver_applies():
 
     # Flat shot: inside the surface layer ekman_spiral IS logarithmic, exactly.
     log2 = lateral(shear("logarithmic"), 2.0, 1200)
-    check("2 deg shot, logarithmic is the CLI's -4.6824 yd", abs(log2 - -4.6824) < 1e-3, str(log2))
+    check("2 deg shot, logarithmic is the CLI's -4.6827 yd", abs(log2 - -4.6827) < 1e-3, str(log2))
     for lat in (45.0, -45.0):
         e = lateral(shear("ekman_spiral", latitude=lat), 2.0, 1200)
         check(f"flat shot: ekman_spiral at {lat} equals logarithmic exactly", e == log2, f"{e!r} {log2!r}")
@@ -1437,7 +1455,7 @@ def test_wind_shear_models_the_solver_applies():
     check("lofted headwind, lat 45: the CLI's -1.2951 yd", abs(n - -1.2951) < 2e-3, str(n))
     check("lofted headwind, lat -45: the CLI's +1.2951 yd", abs(so - 1.2951) < 2e-3, str(so))
     cn = lateral(shear("ekman_spiral", latitude=45.0), 10.0, 2500)
-    check("lofted crosswind, lat 45: the CLI's -29.9140 yd", abs(cn - -29.9140) < 5e-3, str(cn))
+    check("lofted crosswind, lat 45: the CLI's -29.9151 yd", abs(cn - -29.9151) < 5e-3, str(cn))
 
     # Ekman needs a latitude at least 5 degrees from the equator.
     for kw, frag in (({}, "needs the latitude"), ({"latitude": 3.0}, "at least 5 degrees"),
@@ -1454,11 +1472,11 @@ def test_wind_shear_models_the_solver_applies():
                   2.0, 1200, wind=None)
     const = lateral({}, 2.0, 1200)
     check("one layer equals a constant 10 mph wind", abs(one - const) < 1e-6, f"{one!r} {const!r}")
-    check("one layer is the CLI's -4.4077 yd", abs(one - -4.4077) < 1e-3, str(one))
+    check("one layer is the CLI's -4.408 yd", abs(one - -4.408) < 1e-3, str(one))
     two = lateral(shear("custom_layers", wind_layers=[
         {"height_m": 0.0, "speed_mps": 4.4704, "direction_deg": 90.0},
         {"height_m": 30.48, "speed_mps": 8.9408, "direction_deg": 90.0}]), 2.0, 1200, wind=None)
-    check("two layers (10 mph at 0 ft, 20 mph at 100 ft) are the CLI's -6.4038 yd", abs(two - -6.4038) < 2e-3, str(two))
+    check("two layers (10 mph at 0 ft, 20 mph at 100 ft) are the CLI's -6.4041 yd", abs(two - -6.4041) < 2e-3, str(two))
     for desc, kw, wind, frag in (
             ("layers plus a wind", shear("custom_layers", wind_layers=[{"height_m": 0.0, "speed_mps": 4.0, "direction_deg": 90.0}]),
              (10.0, 90.0), "entered wind"),
@@ -1493,11 +1511,22 @@ def test_wind_shear_models_the_solver_applies():
             check(f"{desc} is refused", False, "no exception")
         except ValueError as e:
             check(f"{desc} is refused", frag in str(e), str(e))
-    def end_z(d, sg):
-        r = fast_integrate(d, sg, 300.0, 0.0, init, (0.0, 1.5), atm)
+    def end_z(d, sg, state=init):
+        r = fast_integrate(d, sg, 300.0, 0.0, state, (0.0, 1.5), atm)
         return r["y"][2][-1]
-    check("fast_integrate: power_law differs from none",
-          end_z(dict(fl, wind_shear_model="power_law"), segs) != end_z(dict(fl, wind_shear_model="none"), segs))
+    # Below the 10 m reference height the power law's ratio is floored at 1, and from engine 0.53.0
+    # shear no longer raises the RK45 max_step, so a flat flight flies power_law bit for bit as
+    # none (0.52.0: lateral -0.226115 m in 24 rows under power_law, -0.226081 m in 44 under none,
+    # from the step size alone). A lofted flight climbs into the sheared wind.
+    pl_flat = end_z(dict(fl, wind_shear_model="power_law"), segs)
+    none_flat = end_z(dict(fl, wind_shear_model="none"), segs)
+    check("fast_integrate: a flat flight flies power_law as none, bit for bit", pl_flat == none_flat,
+          f"{pl_flat!r} {none_flat!r}")
+    lofted = np.array([0.0, 0.0, 0.0, 800.0 * math.cos(0.15), 800.0 * math.sin(0.15), 0.0])
+    pl_up = end_z(dict(fl, wind_shear_model="power_law"), segs, lofted)
+    none_up = end_z(dict(fl, wind_shear_model="none"), segs, lofted)
+    check("fast_integrate: a lofted flight flies power_law, not none", abs(pl_up) > abs(none_up) * 1.01,
+          f"{pl_up!r} {none_up!r}")
     ek = end_z(dict(fl, wind_shear_model="ekman_spiral", latitude=45.0), segs)
     lg2 = end_z(dict(fl, wind_shear_model="logarithmic"), segs)
     check("fast_integrate: a short flat flight flies ekman_spiral as logarithmic", ek == lg2, f"{ek!r} {lg2!r}")
@@ -1508,6 +1537,166 @@ def test_wind_shear_models_the_solver_applies():
     check("fast_integrate: layers move the flight (they are not dropped)",
           abs(end_z(dict(fl, wind_shear_model="custom_layers",
                          wind_layers=[{"height_m": 0.0, "speed_mps": 8.0, "direction_deg": 90.0}]), [])) > 0.0)
+
+
+def _interp_at(points, x_yd, key):
+    for i in range(1, len(points)):
+        if points[i].x >= x_yd:
+            p1, p2 = points[i - 1], points[i]
+            f = (x_yd - p1.x) / (p2.x - p1.x)
+            return getattr(p1, key) + f * (getattr(p2, key) - getattr(p1, key))
+    raise AssertionError(f"trajectory never reached x={x_yd}yd")
+
+
+def test_engine_0_53_changes():
+    """What engine 0.53.0 changes that reaches this binding. Oracles are the 0.53.0 CLI (empty HOME)
+    and the CHANGELOG's own numbers; the 0.52.0 values are what the 0.52.0 release of this binding
+    returned for the same calls."""
+    print("test_engine_0_53_changes")
+
+    # 1. An omitted imperial pressure is the ICAO 1013.25 hPa. The CHANGELOG's case: 175 gr G7
+    #    0.262 at 2650 fps with a 60 in bore reaches 1000 yd at 1202.2025350209005 fps in both unit
+    #    systems (0.52.0: 1202.2505967611962 when the pressure was omitted, flown as 29.92 inHg);
+    #    a typed 29.92 inHg flies 1202.251135670344 (exact inHg factor).
+    load = {"bc": 0.262, "drag_model": "G7", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308, "muzzle_height_inches": 60.0}
+    hpa_per_inhg = 33.86388640341
+    check("AtmosphericConditions() reads back 1013.25 hPa in inHg",
+          AtmosphericConditions().pressure_inhg == 1013.25 / hpa_per_inhg, repr(AtmosphericConditions().pressure_inhg))
+    for desc, atmo, want in (
+            ("omitted pressure", None, 1202.2025350209005),
+            ("AtmosphericConditions()", AtmosphericConditions(), 1202.2025350209005),
+            ("typed 29.92 inHg", AtmosphericConditions(pressure_inhg=29.92), 1202.251135670344)):
+        got = TrajectorySolver(BallisticInputs.from_dict(load), atmosphere=atmo).solve().impact_velocity_fps
+        check(f"{desc}: 1000 yd velocity is the CHANGELOG's {want}", abs(got - want) < 1e-6, repr(got))
+    metric = TrajectorySolver(BallisticInputs.from_dict(dict(load, pressure=1013.25))).solve().impact_velocity_fps
+    check("the dict's metric 1013.25 hPa flies the same", abs(metric - 1202.2025350209005) < 1e-6, repr(metric))
+
+    # 2. The energy uses the exact ft-lbf (1.3558179483314004 J; it was 1.35582).
+    r = TrajectorySolver(BallisticInputs.from_dict(load)).solve()
+    v = r.impact_velocity_fps * 0.3048
+    want = 0.5 * 175.0 * 0.00006479891 * v * v / 1.3558179483314004
+    check("impact energy is 1/2 m v^2 in exact ft-lbf", abs(r.impact_energy_ftlbs / want - 1.0) < 1e-12,
+          f"{r.impact_energy_ftlbs!r} vs {want!r}")
+
+    # 3. The sampled zero-crossing flag marks the sample nearest each crossing. Oracle: the 0.53.0
+    #    CLI's `trajectory -v 2650 -b BC -m 175 -d 0.308 --drag-model M --auto-zero Z --max-range 600
+    #    --bore-height 0 --ignore-ground-impact --sample-trajectory --sample-interval 91.44 -o json`,
+    #    whose sampled rows flag these yards. 0.52.0 flagged the first sample past each crossing:
+    #    [100, 300] and [100, 400].
+    for model, bc, zero, want in (("G1", 0.505, 200.0, [100.0, 200.0]), ("G7", 0.262, 300.0, [0.0, 300.0])):
+        d = {"bc": bc, "drag_model": model, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+             "bullet_diameter_inches": 0.308, "zero_distance_yards": zero, "enable_trajectory_sampling": True,
+             "sample_interval_m": 91.44}
+        sv = TrajectorySolver(BallisticInputs.from_dict(d), auto_zero=True)
+        sv.set_max_range(600 * 0.9144)
+        samples = sv.solve().sampled_points
+        flagged = [round(x["distance_m"] / 0.9144, 6) for x in samples if "zero_crossing" in x["flags"]]
+        check(f"{model} {zero:.0f} yd zero: zero_crossing flags the CLI's samples {want}", flagged == want, str(flagged))
+
+    # 4. use_bc_segments without a ladder flies the estimated ladder in every solver. The CHANGELOG's
+    #    case, 140 gr .264 G7 0.326 at 2710 fps, at 500 yd: the 0.53.0 CLI's `trajectory ...
+    #    --bore-height 0 --ignore-ground-impact` gives 2044.7197317681184 fps with --use-bc-segments
+    #    and 2051.109351283446 without. Through 0.52.0 TrajectorySolver, monte_carlo_parallel,
+    #    run_monte_carlo, calculate_zero_angle and auto_zero_inputs flew the scalar BC (2051.13).
+    seg = {"bc": 0.326, "drag_model": "G7", "bullet_weight_grains": 140.0, "muzzle_velocity_fps": 2710.0,
+           "bullet_diameter_inches": 0.264}
+    for flag, want in ((True, 2044.7197317681184), (False, 2051.109351283446)):
+        pts = TrajectorySolver(BallisticInputs.from_dict(dict(seg, use_bc_segments=flag))).solve().points
+        got = _interp_at(pts, 500.0, "velocity_fps")
+        check(f"TrajectorySolver use_bc_segments={flag}: 500 yd is the CLI's {want}", abs(got - want) < 1e-6, repr(got))
+    mcd = {"bc_value": 0.326, "bc_type": "G7", "bullet_mass": 140.0, "muzzle_velocity": 2710.0,
+           "bullet_diameter": 0.264, "target_distance": 500.0}
+    for full, tol in ((True, 1e-6), (False, 1e-2)):
+        got = {flag: monte_carlo_parallel(dict(mcd, use_bc_segments=flag), np.array([[0.326]]), ["bc_value"],
+                                          None, False, 500, full)["statistics"]["final_vel_fps"]["mean"]
+               for flag in (True, False)}
+        check(f"monte_carlo_parallel full={full}: the ladder reaches 500 yd at the CLI's 2044.7197",
+              abs(got[True] - 2044.7197317681184) < tol and abs(got[False] - 2051.109351283446) < tol, str(got))
+    mcp = {"num_simulations": 2, "velocity_std_dev": 0.0, "angle_std_dev": 0.0, "bc_std_dev": 0.0,
+           "wind_speed_std_dev": 0.0, "azimuth_std_dev": 0.0, "wind_direction_std_dev": 0.0}
+    rv = {flag: run_monte_carlo(dict(seg, use_bc_segments=flag), mcp)["impact_velocities_mps"][0] for flag in (True, False)}
+    check("run_monte_carlo flies the ladder (slower than the scalar BC)", rv[False] - rv[True] > 1.0, str(rv))
+    za = {flag: calculate_zero_angle(dict(seg, use_bc_segments=flag), 500.0) for flag in (True, False)}
+    check("calculate_zero_angle zeroes the ladder (a higher angle)", za[True] > za[False], str(za))
+    az = {flag: auto_zero_inputs(dict(seg, use_bc_segments=flag), 500.0) for flag in (True, False)}
+    check("auto_zero_inputs zeroes the ladder", az[True] == za[True] and az[False] == za[False], f"{az} {za}")
+
+    # 5. enable_coriolis without a latitude is refused, as the CLI refuses it; it flew no Coriolis.
+    cor = dict(load, enable_coriolis=True, shot_direction=90.0)
+    msg = ("enable_coriolis needs latitude: the Coriolis deflection follows from the latitude, which has no "
+           "default; add latitude in degrees (and shot_direction in degrees, else the shot is taken as due north)")
+    v0 = 2650.0 * 0.3048
+    calls = {
+        "BallisticInputs.from_dict": lambda: BallisticInputs.from_dict(cor),
+        "fast_integrate": lambda: fast_integrate(cor, [], 500.0, 0.0, np.array([0.0, 0.0, 0.0, v0, 0.0, 0.0]),
+                                                 (0.0, 1.0), np.array([0.0, 15.0, 1013.25, 1.0])),
+        "derivatives": lambda: derivatives(0.0, np.array([0.0, 0.0, 0.0, v0, 0.0, 0.0]), cor, [],
+                                           np.array([0.0, 15.0, 1013.25, 1.0]), 0.262, 500.0, 0.0),
+        "calculate_zero_angle": lambda: calculate_zero_angle(cor, 300.0),
+        "auto_zero_inputs": lambda: auto_zero_inputs(cor, 300.0),
+        "run_monte_carlo": lambda: run_monte_carlo(cor, mcp),
+        "monte_carlo_parallel": lambda: monte_carlo_parallel(
+            {"bc_value": 0.262, "bc_type": "G7", "bullet_mass": 175.0, "muzzle_velocity": 2650.0,
+             "bullet_diameter": 0.308, "target_distance": 500.0, "enable_coriolis": True},
+            np.array([[0.262]]), ["bc_value"], None, False, 500, True),
+    }
+    for name, f in calls.items():
+        try:
+            f()
+            check(f"{name}: enable_coriolis without latitude is refused", False, "no exception")
+        except ValueError as e:
+            check(f"{name}: enable_coriolis without latitude is refused", str(e) == msg, str(e))
+    m = monte_carlo_parallel({"bc_value": 0.262, "bc_type": "G7", "bullet_mass": 175.0, "muzzle_velocity": 2650.0,
+                              "bullet_diameter": 0.308, "target_distance": 500.0, "enable_coriolis": True,
+                              "shot_direction": 90.0}, np.array([[45.0], [45.0]]), ["latitude"], None, False, 500, True)
+    check("monte_carlo_parallel: a sampled latitude is a latitude", m["metadata"]["valid_runs"] == 2, str(m["metadata"]))
+    lat = TrajectorySolver(BallisticInputs.from_dict(dict(cor, latitude=45.0))).solve()
+    check("enable_coriolis with a latitude flies", abs(_interp_at(lat.points, 600.0, "z")) > 0.0)
+
+    # 6. A flight that leaves the modelled atmosphere names its speeds, not the station temperature.
+    #    The engine's own wording (0.52.0 said `temperature_c = 15: the air aloft would fall below
+    #    absolute zero ...`).
+    absurd = BallisticInputs(bc=0.462, drag_model="G1", bullet_weight_grains=168.0, muzzle_velocity_fps=2700.0,
+                             bullet_diameter_inches=0.308, muzzle_angle_degrees=30.0)
+    want = ("Trajectory calculation failed: trajectory failed: at a muzzle velocity of 823.0 m/s and a wind of "
+            "4.470e299 m/s the flight leaves the modelled atmosphere, which ends 84000 m above mean sea level "
+            "(check the muzzle velocity, the wind and their units)")
+    try:
+        TrajectorySolver(absurd, wind=WindConditions(speed_mph=1e300, direction_degrees=90.0)).solve()
+        check("a 1e300 mph wind is refused", False, "no exception")
+    except ValueError as e:
+        check("a 1e300 mph wind is refused naming the speeds", str(e) == want, str(e))
+    try:
+        calculate_zero_angle(dict(seg, wind_speed=1e300, wind_angle=90.0), 300.0)
+        check("calculate_zero_angle refuses the flight", False, "no exception")
+    except RuntimeError as e:
+        check("calculate_zero_angle refuses the flight naming the speeds",
+              "leaves the modelled atmosphere" in str(e) and "temperature" not in str(e), str(e))
+
+    # 7. RK45 rows end with the state at the end of the time span (0.52.0 ended at its last saved
+    #    row, 0.995 s here), so fast_integrate's last row is the flight at t_span's end.
+    v1 = 2710.0 * 0.3048
+    fi = fast_integrate(seg, [], 1000.0, 0.0, np.array([0.0, 0.0, 0.0, v1, 0.0, 0.0]), (0.0, 1.0),
+                        np.array([0.0, 15.0, 1013.25, 1.0]))
+    check("fast_integrate's last row is at the end of t_span", fi["t"][-1] == 1.0, repr(fi["t"][-1]))
+
+    # 8. derivatives flies the solvers' sheared wind (the binding's fix at 0.53.0): it seeded its
+    #    wind with the first segment's, so it flew wind past the last segment and the first
+    #    segment's speed in a later one. Now: calm past the last segment, and a calm-then-wind
+    #    profile flies the wind segment as a uniform wind does.
+    dd = {"bc": 0.475, "drag_model": "G1", "bullet_weight_grains": 168.0, "muzzle_velocity_fps": 2700.0,
+          "bullet_diameter_inches": 0.308, "enable_wind_shear": True, "wind_shear_model": "power_law"}
+    atm4 = np.array([0.0, 15.0, 1013.25, 1.0])
+    aloft = np.array([500.0, 100.0, 0.0, 800.0, 0.0, 0.0])
+
+    def acc(d, segs):
+        return [float(x) for x in derivatives(0.0, aloft, d, segs, atm4, 0.475, 1000.0, 0.0)[3:]]
+    calm = acc(dict(dd, enable_wind_shear=False), [])
+    uniform = acc(dd, [(16.09344, 90.0, 2000.0)])
+    check("derivatives: calm past the last segment", acc(dd, [(16.09344, 90.0, 300.0)]) == calm)
+    check("derivatives: a later segment flies its own wind",
+          acc(dd, [(0.0, 90.0, 300.0), (16.09344, 90.0, 2000.0)]) == uniform and uniform != calm)
 
 
 def main():
@@ -1540,6 +1729,7 @@ def main():
         test_a_bc_needs_its_drag_model,
         test_inputs_nothing_reads_are_refused,
         test_wind_shear_models_the_solver_applies,
+        test_engine_0_53_changes,
     ]
     for t in tests:
         try:

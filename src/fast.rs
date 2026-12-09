@@ -22,23 +22,11 @@ pub(crate) use crate::inputs::{ballistic_inputs_from_dict, geometry_mass_to_si};
 
 const GRAINS_TO_KG: f64 = 0.00006479891;
 const INCHES_TO_METERS: f64 = 0.0254;
-const KMH_TO_MPS: f64 = 1000.0 / 3600.0;
-
-fn wind_segments_kmh_to_mps(segments: Vec<(f64, f64, f64)>) -> Vec<(f64, f64, f64)> {
-    segments
-        .into_iter()
-        .map(|(speed_kmh, angle_deg, until_distance_m)| {
-            (speed_kmh * KMH_TO_MPS, angle_deg, until_distance_m)
-        })
-        .collect()
-}
 
 /// Convert the Python-facing (speed_kmh, angle_deg, until_distance_m) tuples into the
 /// engine's `wind::WindSegment` struct (engine 0.24.0 boundary change: `WindSock`,
-/// `TrajectorySolver::set_wind_segments`, and `fast_integrate_with_segments` now take
-/// `Vec<WindSegment>` instead of tuples). `WindShearWindSock` still takes raw
-/// `(speed_mps, angle_deg, until_m)` tuples, so `wind_segments_kmh_to_mps` above is
-/// unaffected and keeps returning tuples for that path.
+/// `TrajectorySolver::set_wind_segments`, `fast_integrate_with_segments` and, since 0.53.0,
+/// `wind_shear::try_get_wind_at_position` take `WindSegment`s).
 fn to_wind_segments(segments: Vec<(f64, f64, f64)>) -> Vec<WindSegment> {
     segments
         .into_iter()
@@ -190,9 +178,7 @@ pub fn derivatives<'py>(
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     use ::ballistics_engine::derivatives::compute_derivatives;
     use ::ballistics_engine::wind::WindSock;
-    use ::ballistics_engine::wind_shear::{
-        WindLayer, WindShearModel, WindShearProfile, WindShearWindSock,
-    };
+    use ::ballistics_engine::wind_shear::try_get_wind_at_position;
     use nalgebra::Vector3;
 
     refuse_powder_model("derivatives", &crate::inputs::ballistic_inputs_from_dict(inputs)?)?;
@@ -226,25 +212,20 @@ pub fn derivatives<'py>(
         ));
     }
     let wind_vector = if bi.enable_wind_shear && bi.wind_shear_model != "none" {
-        let mut profile = WindShearProfile {
-            model: WindShearModel::from_name(&bi.wind_shear_model).unwrap_or(WindShearModel::None),
-            latitude_deg: bi.latitude,
-            custom_layers: bi.wind_layers.clone(),
-            ..Default::default()
-        };
-        if !wind_segments.is_empty() {
-            profile.surface_wind = WindLayer {
-                altitude_m: 0.0,
-                speed_mps: wind_segments[0].0 * KMH_TO_MPS,
-                direction_deg: wind_segments[0].1,
-            };
-        }
-        let sock = WindShearWindSock::with_shooter_altitude(
-            wind_segments_kmh_to_mps(wind_segments),
-            Some(profile),
-            bi.altitude,
-        );
-        sock.vector_for_position(pos)
+        // The wind the trajectory kernels fly at this point (engine 0.53.0): the range segment's
+        // wind, calm past the last segment, sheared at the point's height above the ground (its
+        // height relative to the muzzle plus the assumed 1.5 m muzzle height) as the kernels
+        // shear it. This used a shear sock seeded with the first segment's wind, which it flew
+        // in a calm segment and past the last one, where the kernels fly no wind.
+        try_get_wind_at_position(
+            &pos,
+            &to_wind_segments(wind_segments),
+            true,
+            &bi.wind_shear_model,
+            bi.latitude,
+            &bi.wind_layers,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else {
         // MBA-1338: checked construction — malformed segments (non-finite / negative
         // fields) now surface as a structured ValueError naming the segment index and
@@ -300,8 +281,10 @@ pub fn derivatives<'py>(
 ///
 /// `temperature_f` and `pressure_inhg` (absolute station pressure) are readings: a value
 /// passed flies exactly as given, whatever it is and whatever the altitude. Leave one out (or
-/// pass `None`) when there is no reading; it then defaults to 59 °F / 29.92 inHg and keeps the
-/// engine's legacy rule, which flies ICAO standard air above 1 m of altitude.
+/// pass `None`) when there is no reading; it then falls back to the dict's own `temperature` (°C)
+/// or `pressure` (hPa) key, else to the ICAO sea-level 59 °F / 29.921256 inHg (15 °C /
+/// 1013.25 hPa; the pressure was 29.92 inHg, 1013.2079 hPa, before 0.53.0), and keeps the engine's
+/// legacy rule, which flies ICAO standard air above 1 m of altitude.
 #[pyfunction]
 #[pyo3(signature = (inputs, target_distance_yards, target_height_inches=0.0, wind_speed_mph=None, wind_direction_deg=None, temperature_f=None, pressure_inhg=None, humidity_pct=None, altitude_ft=None))]
 #[allow(clippy::too_many_arguments)]
@@ -330,14 +313,22 @@ pub fn calculate_zero_angle(
         temperature_f.is_some() || dict_presence.temperature_supplied,
         pressure_inhg.is_some() || dict_presence.pressure_supplied,
     );
-    let temperature_f = temperature_f.or_else(|| named("temperature").then(|| bi.temperature * 9.0 / 5.0 + 32.0));
-    let pressure_inhg = pressure_inhg.or_else(|| named("pressure").then(|| bi.pressure / 33.8639));
+    // The air in the engine's units, with no round trip through the imperial ones: a keyword
+    // converted with the exact factors, else the dict's own degC / hPa, else the ICAO sea level.
+    let temperature_c = match temperature_f {
+        Some(f) => (f - 32.0) * 5.0 / 9.0,
+        None if named("temperature") => bi.temperature,
+        None => 15.0,
+    };
+    let pressure_hpa = match pressure_inhg {
+        Some(p) => p * ::ballistics_engine::constants::HPA_PER_INHG,
+        None if named("pressure") => bi.pressure,
+        None => ::ballistics_engine::constants::STANDARD_PRESSURE_HPA,
+    };
     let wind_speed_mps = wind_speed_mph.map(|v| v * 0.44704).unwrap_or(bi.wind_speed / 3.6);
     let wind_direction_deg = wind_direction_deg.unwrap_or(bi.wind_angle);
     let humidity_pct = humidity_pct.unwrap_or(bi.humidity_percent);
     let altitude_ft = altitude_ft.unwrap_or(bi.altitude);
-    let temperature_f = temperature_f.unwrap_or(59.0);
-    let pressure_inhg = pressure_inhg.unwrap_or(29.92);
 
     // Fully-imperial dict -> SI in place (matches ballistics_rust; NOT geometry_mass_to_si).
     bi.muzzle_velocity *= 0.3048; // fps -> m/s
@@ -362,8 +353,8 @@ pub fn calculate_zero_angle(
         ..Default::default()
     };
     let atmosphere = AtmosphericConditions {
-        temperature: (temperature_f - 32.0) * 5.0 / 9.0, // F -> C
-        pressure: pressure_inhg * 33.8639,               // inHg -> hPa
+        temperature: temperature_c,
+        pressure: pressure_hpa,
         humidity: humidity_pct,
         altitude: altitude_ft * 0.3048, // ft -> m
     };
@@ -389,20 +380,28 @@ pub fn calculate_zero_angle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::ballistics_engine::constants::MPS_PER_KMH;
     use ::ballistics_engine::wind::WindSock;
-    use ::ballistics_engine::wind_shear::WindShearWindSock;
+    use ::ballistics_engine::wind_shear::try_get_wind_at_position;
     use nalgebra::Vector3;
 
     #[test]
     fn shear_and_uniform_wind_segments_share_the_kmh_contract() {
-        let segments = vec![(36.0, 90.0, 1_000.0)];
+        let segments = to_wind_segments(vec![(36.0, 90.0, 1_000.0)]);
 
-        let uniform =
-            WindSock::new(to_wind_segments(segments.clone())).vector_for_range_stateless(100.0);
-        let shear = WindShearWindSock::new(wind_segments_kmh_to_mps(segments), None)
-            .vector_for_position(Vector3::new(100.0, 0.0, 0.0));
+        let uniform = WindSock::new(segments.clone()).vector_for_range_stateless(100.0);
+        // Below the 10 m reference height the power law's ratio is floored at 1.
+        let shear = try_get_wind_at_position(
+            &Vector3::new(100.0, 0.0, 0.0),
+            &segments,
+            true,
+            "power_law",
+            None,
+            &[],
+        )
+        .unwrap();
 
         assert!((uniform.z - shear.z).abs() < 1e-12);
-        assert!((shear.norm() - 36.0 * KMH_TO_MPS).abs() < 1e-12);
+        assert!((shear.norm() - 36.0 * MPS_PER_KMH).abs() < 1e-12);
     }
 }

@@ -24,7 +24,11 @@ use ::ballistics_engine::{
     DEFAULT_HIT_RADIUS_M,
 };
 
-const M_TO_INCHES: f64 = 39.3701;
+use ::ballistics_engine::constants::{FOOT_POUNDS_PER_JOULE, INCHES_PER_METER, MPS_PER_KMH, MPS_TO_FPS};
+
+// The engine's exact factors (0.53.0); these were the rounded 39.3701, 3.28084, 0.737562 and
+// 0.2777778.
+const M_TO_INCHES: f64 = INCHES_PER_METER;
 const FIELDS: [&str; 6] = [
     "drop_m",
     "wind_drift_m",
@@ -39,8 +43,8 @@ fn field_value(r: &TrajectoryOutput, f: &str) -> f64 {
         "drop_m" => r.drop,
         "wind_drift_m" => r.wind_drift,
         "time_of_flight_s" => r.time,
-        "final_vel_fps" => r.velocity * 3.28084,
-        "energy_ft_lbs" => r.energy * 0.737562,
+        "final_vel_fps" => r.velocity * MPS_TO_FPS,
+        "energy_ft_lbs" => r.energy * FOOT_POUNDS_PER_JOULE,
         "mach" => r.mach,
         _ => 0.0,
     }
@@ -92,7 +96,7 @@ fn mc_inputs_to_si(i: &mut RustBallisticInputs) {
     i.sight_height = 0.0;
     i.muzzle_height = 0.0;
     i.target_height = 0.0;
-    i.wind_speed *= 0.2777778; // km/h -> m/s
+    i.wind_speed *= MPS_PER_KMH; // km/h -> m/s
     i.wind_angle = i.wind_angle.to_radians(); // degrees -> radians
     i.muzzle_angle = i.muzzle_angle.to_radians(); // degrees -> radians
     // humidity stays a percent (engine >=0.50.0 humidity_percent field).
@@ -290,7 +294,7 @@ pub fn monte_carlo_parallel<'py>(
     if param_names.iter().any(|n| n == "bc_value") && !crate::inputs::dict_names_drag_model(base_inputs)? {
         return Err(crate::inputs::bc_without_model_error("bc_value", "(sampled in param_samples)", "drag_model"));
     }
-    let base = crate::fast::ballistic_inputs_from_dict(base_inputs)?;
+    let base = crate::inputs::ballistic_inputs_from_dict_sampling(base_inputs, &param_names)?;
     let presence = crate::inputs::station_presence_from_dict(base_inputs, &param_names)?;
     let samples = param_samples.as_array();
     let n_samples = samples.shape()[0];

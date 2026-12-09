@@ -33,6 +33,9 @@ use ::ballistics_engine::{
     TrajectoryResult as RustTrajectoryResult,
     TrajectoryPoint as RustTrajectoryPoint,
 };
+// The engine's exact unit factors (0.53.0): every conversion here uses one of them, never a
+// rounded copy.
+use ::ballistics_engine::constants::{HPA_PER_INHG, JOULES_PER_FOOT_POUND, STANDARD_PRESSURE_INHG};
 
 mod bridge;
 mod effects;
@@ -155,17 +158,20 @@ impl PyWindConditions {
 
 /// The temperature `AtmosphericConditions` stores when none is given, °F.
 const DEFAULT_TEMPERATURE_F: f64 = 59.0;
-/// The station pressure `AtmosphericConditions` stores when none is given, inHg.
-const DEFAULT_PRESSURE_INHG: f64 = 29.92;
+/// The station pressure `AtmosphericConditions` stores when none is given, inHg: the ICAO
+/// standard 1013.25 hPa (29.921256 inHg), the engine's omitted imperial pressure since 0.53.0.
+/// It was 29.92 inHg (1013.2079 hPa), so the same shot flew different air through this class and
+/// through a dict, which has always left its pressure at 1013.25 hPa.
+const DEFAULT_PRESSURE_INHG: f64 = STANDARD_PRESSURE_INHG;
 
 /// Atmospheric conditions at the shooter.
 ///
 /// `temperature_f` and `pressure_inhg` (absolute station pressure) are readings: pass them when
 /// you have them and leave them out (or pass `None`) when you do not. A reading flies exactly as
 /// given, whatever its value and whatever the altitude, so a real 59 °F or 29.92 inHg at
-/// 5000 ft is flown as 59 °F or 29.92 inHg. A value left out reads back as the 59 °F / 29.92 inHg
-/// default but is not a reading: above 1 m of altitude it flies the ICAO standard air at
-/// `altitude_feet`, as every omitted value always has.
+/// 5000 ft is flown as 59 °F or 29.92 inHg. A value left out reads back as the ICAO sea-level
+/// default, 59 °F / 29.921256 inHg (15 °C / 1013.25 hPa), but is not a reading: above 1 m of
+/// altitude it flies the ICAO standard air at `altitude_feet`, as every omitted value always has.
 ///
 /// `temperature_supplied` and `pressure_supplied` record which values are readings. The
 /// constructor sets each one when its value is given, and assigning `temperature_f` or
@@ -220,7 +226,7 @@ impl PyAtmosphericConditions {
         self.temperature_supplied = true;
     }
 
-    /// Absolute station pressure, inHg (29.92 when none was given).
+    /// Absolute station pressure, inHg (29.921256, the ICAO 1013.25 hPa, when none was given).
     #[getter]
     fn pressure_inhg(&self) -> f64 {
         self.pressure_inhg
@@ -237,7 +243,7 @@ impl PyAtmosphericConditions {
     fn to_rust(&self) -> RustAtmosphericConditions {
         RustAtmosphericConditions {
             temperature: (self.temperature_f - 32.0) * 5.0 / 9.0,  // F to C
-            pressure: self.pressure_inhg * 33.8639,  // inHg to hPa
+            pressure: self.pressure_inhg * HPA_PER_INHG,  // inHg to hPa
             humidity: self.humidity_percent,
             altitude: self.altitude_feet * 0.3048,  // feet to meters
         }
@@ -276,7 +282,7 @@ pub struct PyTrajectoryPoint {
 impl PyTrajectoryPoint {
     fn from_rust(point: &RustTrajectoryPoint, bullet_mass_kg: f64, line_of_sight_m: f64) -> Self {
         let vel_fps = point.velocity_magnitude / FPS_TO_MPS;
-        let energy_ftlbs = 0.5 * bullet_mass_kg * point.velocity_magnitude * point.velocity_magnitude / 1.35582;  // J to ft-lbs
+        let energy_ftlbs = 0.5 * bullet_mass_kg * point.velocity_magnitude * point.velocity_magnitude / JOULES_PER_FOOT_POUND;
 
         PyTrajectoryPoint {
             time: point.time,
@@ -357,7 +363,7 @@ impl PyTrajectoryResult {
             max_height_yards: result.max_height / YARDS_TO_METERS,
             time_of_flight: result.time_of_flight,
             impact_velocity_fps: result.impact_velocity / FPS_TO_MPS,
-            impact_energy_ftlbs: result.impact_energy / 1.35582,
+            impact_energy_ftlbs: result.impact_energy / JOULES_PER_FOOT_POUND,
             points: points?,
             sampled_points,
             transonic_mach: result.transonic_mach,

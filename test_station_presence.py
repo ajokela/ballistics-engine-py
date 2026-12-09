@@ -45,6 +45,12 @@ def check(name, condition, detail=""):
 ALT_FT = 5000.0
 ALT_M = ALT_FT * 0.3048
 
+# The engine's exact hPa per inHg (`constants::HPA_PER_INHG`, 0.53.0; it was the rounded 33.8639),
+# and the ICAO 1013.25 hPa in inHg (`constants::STANDARD_PRESSURE_INHG`), which an omitted
+# `pressure_inhg` is since 0.53.0 (it was 29.92 inHg, 1013.2079 hPa).
+HPA_PER_INHG = 33.86388640341
+STANDARD_PRESSURE_INHG = 1013.25 / HPA_PER_INHG
+
 # Legacy imperial keys, as BallisticInputs(...) takes them.
 BASE_DICT = {
     "bc": 0.5,
@@ -100,8 +106,8 @@ def rel(a, b):
 def test_atmospheric_conditions_records_presence():
     print("test_atmospheric_conditions_records_presence")
     a = AtmosphericConditions()
-    check("omitted getters still read 59 °F / 29.92 inHg",
-          a.temperature_f == 59.0 and a.pressure_inhg == 29.92,
+    check("omitted getters read the ICAO 59 °F / 29.921256 inHg (15 °C / 1013.25 hPa)",
+          a.temperature_f == 59.0 and a.pressure_inhg == STANDARD_PRESSURE_INHG,
           f"{a.temperature_f} {a.pressure_inhg}")
     check("nothing typed: neither flag set",
           not a.temperature_supplied and not a.pressure_supplied)
@@ -167,7 +173,7 @@ def test_omitted_values_still_fly_icao_air():
     omitted = solve(AtmosphericConditions(altitude_feet=ALT_FT))
     t_c, p_hpa = icao_station_air(ALT_M)
     icao = solve(AtmosphericConditions(temperature_f=t_c * 9.0 / 5.0 + 32.0,
-                                       pressure_inhg=p_hpa / 33.8639,
+                                       pressure_inhg=p_hpa / HPA_PER_INHG,
                                        altitude_feet=ALT_FT))
     check("omitted at 5000 ft flies the ICAO standard air",
           rel(omitted[0], icao[0]) < 1e-9 and abs(omitted[1] - icao[1]) < 1e-9,
@@ -190,8 +196,17 @@ def test_sea_level_is_unchanged():
     no_atmo = (r.impact_velocity_fps, r.points[-1].y)
     check("no atmosphere equals AtmosphericConditions()",
           no_atmo == solve(AtmosphericConditions()))
-    check("at sea level typed 59 °F / 29.92 inHg equal omitted",
-          solve(AtmosphericConditions(59.0, 29.92, 50.0, 0.0)) == no_atmo)
+    check("at sea level typed 59 °F / 29.921256 inHg (1013.25 hPa) equal omitted",
+          solve(AtmosphericConditions(59.0, STANDARD_PRESSURE_INHG, 50.0, 0.0)) == no_atmo)
+    # Engine 0.53.0: an omitted imperial pressure is the ICAO 1013.25 hPa, the dict's omitted
+    # pressure, where it was 29.92 inHg (1013.2079 hPa); a typed 29.92 is no longer the default.
+    check("at sea level a typed 29.92 inHg (1013.2075 hPa) is not the omitted pressure",
+          solve(AtmosphericConditions(59.0, 29.92, 50.0, 0.0)) != no_atmo)
+    d = TrajectorySolver(BallisticInputs.from_dict(dict(BASE_DICT, pressure=1013.25)))
+    d.set_max_range(800.0)
+    rd = d.solve()
+    check("at sea level the omitted imperial pressure flies the dict's 1013.25 hPa, bit for bit",
+          (rd.impact_velocity_fps, rd.points[-1].y) == no_atmo, f"{rd.impact_velocity_fps} vs {no_atmo}")
 
 
 def test_auto_zero_inputs_honours_presence():
@@ -236,9 +251,10 @@ def test_calculate_zero_angle_kwargs_honour_presence():
           f"typed={typed_p} omitted={omitted}")
     check("typed 59 °F at 5000 ft zeroes differently from omitted", typed_t != omitted,
           f"typed={typed_t} omitted={omitted}")
-    check("at sea level typed 59 °F / 29.92 inHg equal omitted",
-          calculate_zero_angle(BASE_DICT, 600.0, temperature_f=59.0, pressure_inhg=29.92)
-          == calculate_zero_angle(BASE_DICT, 600.0))
+    check("at sea level typed 59 °F / 29.921256 inHg (1013.25 hPa) equal omitted",
+          calculate_zero_angle(BASE_DICT, 600.0, temperature_f=59.0, pressure_inhg=STANDARD_PRESSURE_INHG)
+          == calculate_zero_angle(BASE_DICT, 600.0)
+          == calculate_zero_angle(dict(BASE_DICT, temperature=15.0, pressure=1013.25), 600.0))
 
 
 def mc_velocity(base, use_full_solver, names=("bc_value",), values=(0.5,)):
