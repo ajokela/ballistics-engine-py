@@ -2,6 +2,85 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
+## Updating to 0.53.0
+
+This covers the move from 0.52.0 (engine 0.52.0) to 0.53.0 (engine 0.53.0). Numbers are from running the
+0.52.0 release of this binding against this one on the Quick Start load below (168 gr, G7 0.505, 2650 fps,
+1.5 in sight, 100 yd zero, 10 mph from 90 degrees, `auto_zero=True`) unless another load is named. The
+Quick Start's 0.53.0 time of flight, impact velocity and impact energy, with and without its
+`atmosphere`, are the 0.53.0 CLI's to every digit (`trajectory ... --auto-zero 100 --bore-height 0
+--ignore-ground-impact`). The engine's full list is its
+[CHANGELOG](https://github.com/ajokela/ballistics-engine/blob/main/CHANGELOG.md).
+
+**What moves.**
+- **An omitted pressure is the ICAO 1013.25 hPa.** Where you leave the pressure out on the imperial side
+  (`AtmosphericConditions()` without `pressure_inhg`, a `TrajectorySolver` with no `atmosphere` and no air
+  in its dict, `calculate_zero_angle` without `pressure_inhg` or a dict `pressure`), the binding flew 29.92
+  inHg, which is 1013.2079 hPa, while a dict's omitted pressure flew 1013.25 hPa, so one shot flew two
+  airs. Both now fly 1013.25 hPa, as the CLI does from 0.53.0, and `AtmosphericConditions().pressure_inhg`
+  reads 29.921255579748475 (was 29.92). The Quick Start with its `atmosphere` left out: impact velocity
+  1829.6337 to 1829.6029 fps, impact energy 1248.5421 to 1248.5019 ft-lb, time of flight 1.363489 to
+  1.363501 s, drop at 1000 yd 279.5789 to 279.5826 in, drift -40.7287 to -40.7307 in. The CHANGELOG's case
+  (175 gr G7 0.262, 2650 fps, 60 in bore, 1000 yd) goes from 1202.2505967611962 to 1202.2025350209005
+  fps, which the dict's `pressure=1013.25` now flies bit for bit. Pass `pressure_inhg=29.92` for the old
+  air (it flies 1202.251135670344 fps now, by the exact factor below). The bridge's card requests follow:
+  `card.range_table` for the Quick Start load reads 279.5781 to 279.5819 in at 1000 yd. A typed pressure
+  moves only by the exact factor below.
+- **Every unit conversion uses its exact constant.** inHg is 33.86388640341 hPa (it was 33.8639), the
+  energy's foot-pound 1.3558179483314004 J (it was 1.35582) and the engine's m/s to fps 1/0.3048 (it was
+  3.28084). The Quick Start with its 72 degF / 29.31 inHg air: impact velocity 1859.78634 to 1859.78667
+  fps, impact energy 1290.0335 to 1290.0359 ft-lb (the foot-pound alone is 1.5e-6 of it), time of flight
+  1.35231685 to 1.35231673 s, drop at 1000 yd 276.03938 to 276.03934 in. `monte_carlo_parallel`'s
+  `energy_ft_lbs` moves with it (G1 0.475, 168 gr, 2700 fps, 600 yd: 1050.77273 to 1050.77302).
+- **The sampled zero-crossing flag marks the sample nearest each crossing** of the line of sight; it marked
+  the first sample past it. `sampled_points[i]["flags"]` with `sample_interval_m` 91.44 (100 yd), 175 gr,
+  2650 fps, `auto_zero=True`: a 200 yd zero (G1 0.505) flagged 100 and 300 yd and flags 100 and 200; a
+  300 yd zero (G7 0.262) flagged 100 and 400 yd and flags 0 and 300, the CLI's `--sample-trajectory` rows.
+  The samples' distances, drops and times move only by the pressure above.
+- **`use_bc_segments` without a ladder flies the ladder the engine estimates** in `TrajectorySolver`,
+  `monte_carlo_parallel` (fast and full), `run_monte_carlo`, `calculate_zero_angle` and `auto_zero_inputs`.
+  They flew the scalar BC; `fast_integrate` already flew the ladder. The CHANGELOG's 140 gr .264 G7 0.326
+  at 2710 fps reaches 500 yd at 2044.7197 fps where it reached 2051.1346 (`TrajectorySolver`; the CLI's
+  `--use-bc-segments` gives 2044.7197317681184), and its 500 yd zero moves from 4.080200 to 4.085922 mrad.
+  `run_monte_carlo` with `use_bc_segments` ends its 2000 m flight at 265.4730 m/s where it ended at 269.1890.
+- **`derivatives` flies the sheared wind `fast_integrate` flies.** With `enable_wind_shear` and wind
+  segments it built its own wind seeded with the first segment's, so it kept that wind past the last
+  segment, where `fast_integrate` flies calm, and a calm first segment switched the shear off for the rest.
+  It now reads the engine's new `try_get_wind_at_position`. 168 gr G1 0.475 at 800 m/s, 100 m up and 500 m
+  downrange, `power_law`, 10 mph from 90 degrees: with one segment ending at 300 m the lateral acceleration
+  was -3.9267 m/s2 and is 0.0 (calm); with calm to 300 m and the wind beyond, it was -2.8200 and is -3.9267,
+  the same as the wind all the way.
+- **`fast_integrate` ends at the end of `t_span`.** The adaptive RK45 kernel's last row was its last
+  range-spaced save, so `t_span` (0, 1) ended at 0.995 s; the last row is now the state at 1.0 s (or at
+  the target or the ground). The rows the two share agree to 2.4e-8 relative.
+- **Wind shear no longer changes the RK45 step.** `fast_integrate` with shear raised the step, so a flat
+  flight under 10 m (where the shear's ratio is 1) differed from `none`: 168 gr G1 0.475 at 800 m/s, 300 m
+  in a 10 mph crosswind, drifted -0.226115 m under `power_law` and -0.226081 m under `none`. Both now fly
+  -0.226081 m, bit for bit.
+
+**Newly erroring calls, and a refusal that now names its cause.**
+- **`enable_coriolis` without a `latitude`** in any inputs dict (`BallisticInputs.from_dict`,
+  `fast_integrate`, `derivatives`, `calculate_zero_angle`, `auto_zero_inputs`, `run_monte_carlo`,
+  `monte_carlo_parallel`) flew no Coriolis at all; it is now a `ValueError`, as the CLI's `trajectory
+  --enable-coriolis` without `--latitude` is: `enable_coriolis needs latitude: the Coriolis deflection follows
+  from the latitude, which has no default; add latitude in degrees (and shot_direction in degrees, else the
+  shot is taken as due north)`. A `latitude` sampled through `monte_carlo_parallel`'s `param_names` counts.
+- **A flight carried above the modelled atmosphere** (an absurd muzzle velocity or wind) was refused as the
+  station temperature (`temperature_c = 15: the air aloft would fall below absolute zero ...`) and now names
+  the speeds: `Trajectory calculation failed: trajectory failed: at a muzzle velocity of 823.0 m/s and a wind
+  of 4.470e299 m/s the flight leaves the modelled atmosphere, which ends 84000 m above mean sea level (check
+  the muzzle velocity, the wind and their units)`. The bridge's `solve` reports it as `solve_failed` with no
+  path where it was `invalid_value` at `$.atmosphere.temperature_k`.
+
+**Engine 0.53.0 through the bridge.** `solve` and the card requests read a drag model in any case: 0.52.0
+refused `"g7"` in a `solve` and `"G7"` in a `card.*` request. `card.range_table` reads drop, velocity,
+energy and time from the flight through the wind, not from a windless one: the Quick Start load in a 20 mph
+headwind (`wind_direction_deg` 0) read 279.5781 in and 1829.6343 fps at 1000 yd, the calm numbers, and
+reads 281.7133 in and 1814.2747 fps. `profile.normalize` and `profile.validate` read a metric profile with
+no `temperature` or `pressure` as 15 and 1013.25 (degC, hPa); they read 59 and 29.92, the imperial numbers,
+and `profile.validate` called it invalid (`no such air exists`). The CLI-only and browser-only items do not
+reach this binding.
+
 ## Updating to 0.52.0
 
 This covers the move from 0.51.1 (engine 0.51.0) to 0.52.0 (engine 0.52.0): the binding's own changes first, then the engine's, under "Engine 0.52.0" below.
@@ -356,7 +435,7 @@ marked.
 | Time step | 0.001 s (RK4/Euler only) | 0.001 s |
 | Muzzle angle (`muzzle_angle_degrees`), `auto_zero` | 0, off: the stated angle is flown | `--angle` 0, no `--auto-zero` |
 | Wind | 0 mph, direction 0 (a headwind) | 0 mph, direction 0 |
-| Atmosphere (`AtmosphericConditions`; dict keys left out) | ICAO standard at the altitude; humidity 50 %; altitude 0 | the same |
+| Atmosphere (`AtmosphericConditions`; dict keys left out) | ICAO standard at the altitude (at sea level 15 °C / 1013.25 hPa, 59 °F / 29.921256 inHg); humidity 50 %; altitude 0 | the same |
 | Humidity of `calculate_atmosphere`, `get_local_atmosphere` | 50 % | `--humidity` 50 |
 | Wind shear (dict `enable_wind_shear` alone) | `power_law` | `power_law` |
 | Powder model (dict `use_powder_sensitivity` alone) | 0.54864 m/s per degC from 21.1111 degC (1 fps per degF from 70 degF), at the temperature of the air flown | 1 fps per degF from 70 degF at `--temperature` |
@@ -427,8 +506,9 @@ Atmospheric parameters at the shooter.
 **Readings and omitted values.** A temperature or pressure you pass is a reading and
 flies exactly as given, whatever its value and whatever the altitude. A real 59 °F or
 29.92 inHg at 5000 ft flies as 59 °F or 29.92 inHg. A value you leave out reads back as
-59 / 29.92 but is not a reading: above 1 m of altitude it flies the ICAO standard air
-at `altitude_feet` (about 41 °F and 24.9 inHg at 5000 ft).
+59 °F / 29.921256 inHg (15 °C / 1013.25 hPa, the ICAO sea-level air; the pressure read 29.92
+before 0.53.0) but is not a reading: at sea level it flies that air, and above 1 m of altitude
+it flies the ICAO standard air at `altitude_feet` (about 41 °F and 24.9 inHg at 5000 ft).
 
 Before engine 0.49.0 the binding could not tell the two apart. At any altitude above
 1 m, a temperature within 0.1 °C of 15 °C (58.82 to 59.18 °F) or a pressure within
