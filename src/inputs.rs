@@ -479,10 +479,28 @@ fn resolve_custom_drag_table(d: &Bound<'_, PyDict>) -> PyResult<Option<DragTable
 /// Resolve `shooting_angle` (radians): the canonical rich key is already radians
 /// (pre-existing convention); the legacy `shooting_angle_degrees` alias is degrees and is
 /// converted immediately since there is no later pass that would do it.
+///
+/// The dict's other angles (`wind_angle`, `muzzle_angle`, `shot_direction`) are degrees, so
+/// `shooting_angle=20` written as degrees flew 20 radians (a 1145.9 degree slope) with no
+/// message. A `shooting_angle` steeper than straight up or down (a quarter turn) can only be
+/// that mistake, so it warns, naming `shooting_angle_degrees`. The value still flies as given;
+/// under `-W error` the warning raises.
 fn resolve_shooting_angle(d: &Bound<'_, PyDict>) -> PyResult<f64> {
     if let Some(v) = d.get_item("shooting_angle")? {
         if !v.is_none() {
-            return v.extract();
+            let rad: f64 = v.extract()?;
+            if rad.is_finite() && rad.abs() > std::f64::consts::FRAC_PI_2 {
+                let msg = format!(
+                    "BallisticInputs.from_dict: shooting_angle = {rad} is read in radians \
+                     ({:.1} degrees, more than a quarter turn), while the dict's other angles \
+                     are degrees. If you meant {rad} degrees, give shooting_angle_degrees={rad}.",
+                    rad.to_degrees()
+                );
+                let msg = std::ffi::CString::new(msg).unwrap_or_default();
+                let py = d.py();
+                PyErr::warn(py, &py.get_type::<pyo3::exceptions::PyUserWarning>(), &msg, 2)?;
+            }
+            return Ok(rad);
         }
     }
     if let Some(v) = d.get_item("shooting_angle_degrees")? {

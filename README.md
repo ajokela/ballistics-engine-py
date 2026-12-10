@@ -449,6 +449,12 @@ defaults. In a dict, `temperature` (degC), `pressure` (hPa) and `humidity` (perc
 fly the ICAO standard atmosphere, and `TrajectorySolver` takes its air, and the powder model its
 temperature, from its own `AtmosphericConditions` argument, not from those keys.
 
+A dict's angles are degrees (`wind_angle`, `muzzle_angle`, `shot_direction`, `cant_angle_degrees`,
+`shooting_angle_degrees`) except `shooting_angle`, which is radians. A `shooting_angle` steeper than
+straight up or down (more than pi/2) can only be degrees given by mistake: it raises a `UserWarning`
+that names `shooting_angle_degrees`, and the value still flies as given. `shooting_angle=20` flies a
+20 radian (1145.9 degree) slope; `shooting_angle_degrees=20` flies 20 degrees.
+
 ## Units
 
 The Python API uses **imperial units** for convenience:

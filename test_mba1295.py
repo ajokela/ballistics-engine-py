@@ -1269,6 +1269,47 @@ def test_unknown_dict_keys_warn():
           any("'velocity_std_dv'" in m and "'velocity_std_dev'" in m for m in msgs), f"{msgs}")
 
 
+
+def test_dict_shooting_angle_in_degrees_warns():
+    """A dict's `shooting_angle` is radians while its `wind_angle`, `muzzle_angle` and
+    `shot_direction` are degrees, so `shooting_angle=20` flew a 1145.9 degree slope with no
+    message. Steeper than a quarter turn it now warns and names `shooting_angle_degrees`; the
+    value still flies as given, and under an "error" filter the warning raises."""
+    print("test_dict_shooting_angle_in_degrees_warns")
+    import math
+    import warnings
+    load = {"bc": 0.3, "drag_model": "G1", "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
+            "bullet_diameter_inches": 0.308}
+
+    def caught(fn):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out = fn()
+        return out, [str(x.message) for x in w if issubclass(x.category, UserWarning)]
+
+    bi, msgs = caught(lambda: BallisticInputs.from_dict(dict(load, shooting_angle=20.0)))
+    check("shooting_angle=20 warns that it is read in radians",
+          len(msgs) == 1 and "shooting_angle = 20 is read in radians (1145.9 degrees, more than a quarter turn)" in msgs[0]
+          and "give shooting_angle_degrees=20." in msgs[0], f"{msgs}")
+    check("and still flies 20 radians", abs(bi.shooting_angle_degrees - math.degrees(20.0)) < 1e-9,
+          f"{bi.shooting_angle_degrees}")
+    for name, extra in (("a radian slope", {"shooting_angle": 0.3}),
+                        ("straight up", {"shooting_angle": math.pi / 2}),
+                        ("shooting_angle_degrees", {"shooting_angle_degrees": 20.0})):
+        _, msgs = caught(lambda: BallisticInputs.from_dict(dict(load, **extra)))
+        check(f"{name} does not warn", msgs == [], f"{msgs}")
+    _, msgs = caught(lambda: calculate_zero_angle(dict(load, shooting_angle=-30.0), 100.0))
+    check("a dict function warns too",
+          any("shooting_angle = -30 is read in radians" in m for m in msgs), f"{msgs}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            BallisticInputs.from_dict(dict(load, shooting_angle=20.0))
+            raised = False
+        except UserWarning:
+            raised = True
+    check("under an error filter the warning raises", raised)
+
 def test_a_bc_needs_its_drag_model():
     """A BC is never flown without the drag model it was published for (owner's rule, 0.52.0).
     A BC without a model is refused on every entry point that takes one; with a model it flies
@@ -1726,6 +1767,7 @@ def main():
         test_strict_string_inputs,
         test_inputs_are_not_silently_ignored,
         test_unknown_dict_keys_warn,
+        test_dict_shooting_angle_in_degrees_warns,
         test_a_bc_needs_its_drag_model,
         test_inputs_nothing_reads_are_refused,
         test_wind_shear_models_the_solver_applies,
