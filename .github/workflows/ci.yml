@@ -12,6 +12,21 @@ permissions:
   contents: read
 
 jobs:
+  # `cargo test` runs the crate's Rust unit tests. The `extension-module` feature is off
+  # here (maturin turns it on for wheels), so the test binary links libpython, and needs it
+  # on the loader path at run time.
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: cargo test
+        run: |
+          export LD_LIBRARY_PATH="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'):$LD_LIBRARY_PATH"
+          cargo test --release
+
   # Build wheels for Linux
   linux:
     runs-on: ubuntu-latest

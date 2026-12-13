@@ -34,3 +34,4 @@ Documentation = "https://docs.rs/ballistics-engine"
 [tool.maturin]
 module-name = "ballistics_engine"
 bindings = "pyo3"
+features = ["extension-module"]
