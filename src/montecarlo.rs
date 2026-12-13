@@ -167,6 +167,10 @@ fn radial_dispersion_dict<'py>(py: Python<'py>, d: &RadialDispersion) -> PyResul
     out.set_item("r95", d.r95)?;
     out.set_item("r99", d.r99)?;
     out.set_item("rayleigh_sigma", d.rayleigh_sigma)?;
+    // The chi-square interval of sigma, 2(n - 1) degrees of freedom, at `sigma_confidence`.
+    out.set_item("rayleigh_sigma_lower", d.rayleigh_sigma_lower)?;
+    out.set_item("rayleigh_sigma_upper", d.rayleigh_sigma_upper)?;
+    out.set_item("sigma_confidence", d.sigma_confidence)?;
     out.set_item("rayleigh_mean_radius", d.rayleigh_mean_radius)?;
     out.set_item("rayleigh_r50", d.rayleigh_r50)?;
     out.set_item("rayleigh_r90", d.rayleigh_r90)?;
@@ -369,7 +373,10 @@ pub fn monte_carlo_parallel<'py>(
                     solve_via_full_solver(&ri, presence)
                 } else {
                     solve_trajectory_for_monte_carlo_with_station_presence(&ri, presence)
-                        .map_err(|message| crate::refusal::flight_message_in_imperial(&message).unwrap_or(message))
+                        .map_err(|message| {
+                            crate::refusal::flight_message_in_imperial(&message, ri.muzzle_velocity, ri.wind_speed)
+                                .unwrap_or(message)
+                        })
                 }
             })
             .collect::<Vec<_>>()

@@ -117,7 +117,7 @@ fn require_drag_model_with_bc(d: &Bound<'_, PyDict>) -> PyResult<()> {
 pub(crate) const KNOWN_INPUT_KEYS: &[&str] = &[
     "bc_value", "bc", "bc_type", "drag_model", "bullet_mass", "bullet_weight_grains", "altitude",
     "muzzle_velocity", "muzzle_velocity_fps", "bullet_diameter", "bullet_diameter_inches",
-    "twist_rate", "twist_rate_inches", "bullet_length", "bullet_length_inches", "latitude",
+    "twist_rate", "twist_rate_inches", "bullet_length", "bullet_length_inches", "plastic_tip_length", "plastic_tip_length_inches", "latitude",
     "bullet_cluster", "enable_advanced_effects", "bc_segments", "bc_segments_data",
     "custom_drag_table", "custom_drag_function", "is_twist_right", "is_right_twist",
     "shooting_angle", "shooting_angle_degrees", "use_rk4", "use_adaptive_rk45",
@@ -223,6 +223,36 @@ pub(crate) const KERNEL_UNREAD_KEYS: &[(&str, &str)] = &[
     ("pressure", "atmo_params"),
 ];
 
+/// The refusal of a plastic tip, in inches, with the engine's own reason
+/// (`stability::plastic_tip_length_refusal`, the rule every front end shares), naming this
+/// binding's field. `bullet_length_inches` is the length the caller STATED, or 0.0 when it left
+/// the length out: a tip needs the bullet's whole length, so the mass-based estimate is no
+/// stand-in for it.
+pub(crate) fn plastic_tip_refusal(tip_inches: f64, stated_length_inches: f64) -> PyResult<()> {
+    match ::ballistics_engine::stability::plastic_tip_length_refusal(tip_inches, stated_length_inches) {
+        None => Ok(()),
+        Some(reason) => {
+            let length = if stated_length_inches == 0.0 {
+                "no bullet_length_inches".to_string()
+            } else {
+                format!("bullet_length_inches = {stated_length_inches} in")
+            };
+            Err(PyValueError::new_err(format!(
+                "plastic_tip_length_inches = {tip_inches} in with {length}: {reason}"
+            )))
+        }
+    }
+}
+
+/// The dict's plastic tip, inches (`plastic_tip_length_inches`, or `plastic_tip_length`, which is
+/// inches too, like `bullet_length`); 0.0 without one. Refused as the engine refuses it.
+fn plastic_tip_from_dict(d: &Bound<'_, PyDict>) -> PyResult<f64> {
+    let tip = f64_field(d, "plastic_tip_length", Some("plastic_tip_length_inches"), 0.0)?;
+    let stated_length = f64_field(d, "bullet_length", Some("bullet_length_inches"), 0.0)?;
+    plastic_tip_refusal(tip, stated_length)?;
+    Ok(tip)
+}
+
 /// The inputs an auto-zero solve flies: the rifle's zero on a level range, as the CLI's
 /// `trajectory --auto-zero` (it builds `zero_inputs` from scratch) and the browser (it strips
 /// these fields from a clone) do. The shot's `shooting_angle` and `cant_angle` and its Coriolis
@@ -279,6 +309,7 @@ pub(crate) fn geometry_mass_to_si(inputs: &mut RustBallisticInputs) {
     inputs.bullet_mass *= GRAINS_TO_KG;
     inputs.bullet_diameter *= INCHES_TO_METERS;
     inputs.bullet_length *= INCHES_TO_METERS;
+    inputs.plastic_tip_length *= INCHES_TO_METERS;
 }
 
 /// Convert every remaining pre-SI field `ballistic_inputs_from_dict` leaves in its
@@ -790,6 +821,7 @@ pub(crate) fn ballistic_inputs_from_dict_sampling(
             estimated_bullet_length_in(bullet_diameter, bullet_mass),
         )?,
         bullet_diameter,
+        plastic_tip_length: plastic_tip_from_dict(d)?,
         target_distance: f64_field(d, "target_distance", Some("zero_distance_yards"), 100.0)?,
         muzzle_angle: opt!("muzzle_angle", 0.0),
         wind_speed: opt!("wind_speed", 0.0),

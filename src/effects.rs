@@ -7,7 +7,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use ::ballistics_engine::atmosphere::calculate_air_density_cipm;
 use ::ballistics_engine::spin_drift_advanced::calculate_advanced_spin_drift;
-use ::ballistics_engine::stability_advanced::calculate_advanced_stability;
+use ::ballistics_engine::stability_advanced::{
+    apply_courtney_miller_plastic_tip_correction, calculate_advanced_stability,
+};
 use ::ballistics_engine::transonic_drag::{
     get_projectile_shape as engine_get_projectile_shape,
     transonic_correction as engine_transonic_correction, ProjectileShape,
@@ -79,7 +81,7 @@ fn check_stability_bullet_type(bullet_type: &str) -> PyResult<()> {
 
 /// Advanced gyroscopic stability factor (Sg) with full explicit parameters.
 #[pyfunction]
-#[pyo3(signature = (mass_grains, velocity_fps, twist_rate_inches, caliber_inches, length_inches, air_density_kg_m3, temperature_k, bullet_type="match", has_boat_tail=true, has_plastic_tip=false))]
+#[pyo3(signature = (mass_grains, velocity_fps, twist_rate_inches, caliber_inches, length_inches, air_density_kg_m3, temperature_k, bullet_type="match", has_boat_tail=true, has_plastic_tip=false, plastic_tip_length_inches=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_stability_advanced(
     mass_grains: f64,
@@ -92,9 +94,13 @@ pub fn compute_stability_advanced(
     bullet_type: &str,
     has_boat_tail: bool,
     has_plastic_tip: bool,
+    plastic_tip_length_inches: f64,
 ) -> PyResult<f64> {
     check_stability_bullet_type(bullet_type)?;
-    Ok(calculate_advanced_stability(
+    // The tip's length is what the Courtney & Miller correction needs (`has_plastic_tip` alone
+    // cannot give it), and it is part of `length_inches`, which has to be given.
+    crate::inputs::plastic_tip_refusal(plastic_tip_length_inches, length_inches)?;
+    let sg = calculate_advanced_stability(
         mass_grains,
         velocity_fps,
         twist_rate_inches,
@@ -105,6 +111,12 @@ pub fn compute_stability_advanced(
         bullet_type,
         has_boat_tail,
         has_plastic_tip,
+    );
+    Ok(apply_courtney_miller_plastic_tip_correction(
+        sg,
+        caliber_inches,
+        length_inches,
+        plastic_tip_length_inches,
     ))
 }
 
@@ -227,7 +239,7 @@ pub fn compute_stability_coefficient<'py>(
     let temp_k = temp_c + 273.15;
     let air_density = calculate_air_density_cipm(temp_c, pressure_hpa, 50.0);
     let bullet_type = bullet_type_from_dict(inputs)?;
-    Ok(calculate_advanced_stability(
+    let sg = calculate_advanced_stability(
         bi.bullet_mass,     // grains (unconverted)
         bi.muzzle_velocity, // fps (unconverted)
         bi.twist_rate,      // inches
@@ -237,6 +249,45 @@ pub fn compute_stability_coefficient<'py>(
         temp_k,
         &bullet_type,
         true,  // boat tail assumed for modern bullets
-        false, // plastic tip detection not wired
+        false, // the tip's length, not a flag, applies below
+    );
+    // The dict's `plastic_tip_length_inches` (already refused if it is not a usable tip).
+    Ok(apply_courtney_miller_plastic_tip_correction(
+        sg,
+        bi.bullet_diameter,
+        bi.bullet_length,
+        bi.plastic_tip_length,
     ))
+}
+
+/// Miller gyroscopic stability factor (Sg) of an inputs dict, as the CLI's `stability` command and
+/// the solvers compute it: Miller's rule in the air of `atmos_params` (default: the dict's
+/// `temperature` in degrees C and `pressure` in hPa), with the Courtney & Miller plastic-tip
+/// correction when the dict has a `plastic_tip_length_inches`, and Miller's velocity factor held at
+/// its 1120 ft/s value below that speed (Miller 2005; Courtney & Miller 2012). Reads
+/// `bullet_weight_grains`, `muzzle_velocity_fps`, `bullet_diameter_inches`,
+/// `bullet_length_inches`, `twist_rate_inches` and `plastic_tip_length_inches`; a length or twist
+/// left out is the CLI's estimate. `atmos_params` is `(altitude_m, temp_c, pressure_hpa, ratio)`.
+#[pyfunction]
+#[pyo3(signature = (inputs, atmos_params=None))]
+pub fn miller_stability<'py>(
+    inputs: &Bound<'py, PyDict>,
+    atmos_params: Option<PyReadonlyArray1<'py, f64>>,
+) -> PyResult<f64> {
+    let mut bi = crate::inputs::ballistic_inputs_from_dict(inputs)?;
+    crate::inputs::full_to_si(&mut bi);
+    let air = match atmos_params {
+        Some(p) => {
+            let p = p.as_array();
+            if p.len() != 4 {
+                return Err(PyValueError::new_err(format!(
+                    "Atmosphere params must contain 4 values, got {}",
+                    p.len()
+                )));
+            }
+            (p[0], p[1], p[2], p[3])
+        }
+        None => (bi.altitude, bi.temperature, bi.pressure, 0.0),
+    };
+    Ok(::ballistics_engine::stability::compute_stability_coefficient(&bi, air))
 }

@@ -16,8 +16,9 @@ and a wind of 4.470e299 m/s the flight leaves the modelled atmosphere, which end
 sea level ...` and is now `... at a muzzle velocity of 2700.0 fps and a wind of 1.000e300 mph the flight
 leaves the modelled atmosphere, which ends 275591 ft above mean sea level ...`. `fast_integrate` takes an
 SI state, and `bridge_call` speaks SI, so both keep m/s. The engine words a Monte Carlo kernel failure as
-text in m/s; `monte_carlo_parallel(..., use_full_solver=False)` rewords it from that text, so its speeds
-carry the engine's printed digits (an 823.0 m/s launch reads 2700.1 fps, not 2700.0).
+text in m/s; `monte_carlo_parallel(..., use_full_solver=False)` rewords it with the sample's own muzzle
+velocity and wind, so your 2700 fps reads `2700.0 fps` (converting the engine's printed 823.0 m/s back
+gives 2700.1). A sample whose values the message does not print is converted from the message's numbers.
 
 **`fast_integrate` and `monte_carlo_parallel` say why a flight failed.** `fast_integrate` returns a
 `message` beside `success`: `None` when it succeeded, else the engine's reason (a flight above the
@@ -58,6 +59,44 @@ libpython. It needs a Python the test binary can load at run time: point `PYO3_P
 Linux put its `LIBDIR` on `LD_LIBRARY_PATH` (the new `rust-tests` CI job does). The Python checks stay
 `python test_*.py` after `maturin develop`.
 
+**Engine 0.54.0.** (Built against the engine's integration branch; the numbers are from running it.)
+
+- **A plastic tip.** `BallisticInputs(plastic_tip_length_inches=...)` (also a read/write property), a dict's
+  `plastic_tip_length_inches` (or `plastic_tip_length`, inches too, like `bullet_length`) and `from_dict`
+  carry the tip's length, part of `bullet_length_inches`. It applies the Courtney & Miller (2012, arXiv
+  1410.5340) correction, which takes the metal length for the bullet's moment of inertia: the 178 gr .308,
+  1.40 in long with a 0.12 in tip, 1:10, 2650 fps, reads Sg 1.73 without the tip and 2.05 with it, the CLI's
+  `stability` numbers, and the solvers fly the tip in spin drift and aerodynamic jump. Refused as the engine
+  refuses it, a `ValueError` naming the reason: a negative or non-finite tip, a tip as long as the bullet or
+  longer, and a tip with no stated `bullet_length_inches` (the mass-based estimate is no stand-in for a
+  length that includes the tip). A tip set on an existing `BallisticInputs` longer than its bullet is refused
+  when the solver runs.
+- **`miller_stability(inputs, atmos_params=None)`** is the CLI's `stability` Sg for an inputs dict (Miller's
+  rule in the air of `atmos_params`, or the dict's `temperature` and `pressure`; the tip included).
+  `compute_stability_advanced` takes `plastic_tip_length_inches`, and `compute_stability_coefficient`
+  reads the dict's tip; both apply the same correction (178 gr .308, 1.4 in, 0.12 in tip: 1.5130 to 1.7937).
+- **The subsonic Miller floor.** Below 1120 ft/s the velocity factor keeps its 1120 ft/s value, so a subsonic
+  load's Sg is no longer too low: a 300 BLK 220 gr .308, 1.5 in, 1:8, 1000 fps reads Sg 2.05 (it was 1.97, the
+  factor `(1000/1120)^(1/3)` = 0.963 lower). Spin drift, aerodynamic jump and the default twist for subsonic
+  loads move with it.
+- **Aerodynamic jump.** The engine's standalone jump helpers now give the jump the solvers fly (a 175 gr
+  .308, 1:10, 10 mph from the right: 0.070 to 0.477 MOA). This binding exposes no standalone jump helper, so
+  the only jump it flies is the solver's `enable_aerodynamic_jump`, which was already Litz's estimator and
+  moves only with the Sg above (the subsonic floor and a tip).
+- **`miss_radii` carries a confidence interval for sigma:** `rayleigh_sigma_lower`, `rayleigh_sigma_upper`
+  and `sigma_confidence` (0.9), in meters like the rest: the chi-square interval with 2(n - 1) degrees of
+  freedom.
+- **Exact zero crossings.** `TrajectoryResult.line_of_sight_crossings_m` lists the exact distances, in
+  meters and ascending, where the path crosses the line of sight (empty without
+  `enable_trajectory_sampling`). The sampled `"zero_crossing"` flag marks the sample nearest each of them, so
+  two crossings inside one `sample_interval_m` are both found. With a 2700 fps, 168 gr, 0.475 BC load, a
+  100 yd auto-zero, 2 in sight height and a 100 yd interval, the 100 yd row (drop 0.00) was flagged only
+  `apex` and is flagged `zero_crossing` and `apex` now; the crossings are 77.46 and 99.66 yd. This corrects
+  the 0.53.0 text below, and moves its G1 0.505, 175 gr, 2650 fps, 200 yd zero case from flags at 100 and 200
+  yd to 0 and 200 yd (the exact crossings are 36.2 and 200.0 yd): 0.53.0 found a crossing only as a change of sign between two neighbouring samples
+  (or a sample within 1e-6 m of the line) and placed it by a straight line between them, so it did not "mark
+  the sample nearest each crossing" when two fell between the same two samples.
+
 **A dict's `shooting_angle` over a quarter turn warns.** `shooting_angle` is radians and `wind_angle` is
 degrees, so `shooting_angle=20` flew a 1145.9 degree slope; it now warns, naming `shooting_angle_degrees`,
 and the value still flies as given.
@@ -92,7 +131,8 @@ Quick Start's 0.53.0 time of flight, impact velocity and impact energy, with and
   fps, impact energy 1290.0335 to 1290.0359 ft-lb (the foot-pound alone is 1.5e-6 of it), time of flight
   1.35231685 to 1.35231673 s, drop at 1000 yd 276.03938 to 276.03934 in. `monte_carlo_parallel`'s
   `energy_ft_lbs` moves with it (G1 0.475, 168 gr, 2700 fps, 600 yd: 1050.77273 to 1050.77302).
-- **The sampled zero-crossing flag marks the sample nearest each crossing** of the line of sight; it marked
+- **The sampled zero-crossing flag marks the sample nearest each crossing** of the line of sight (0.53.0
+  found a crossing only as a sign change between two samples: see "Exact zero crossings" above); it marked
   the first sample past it. `sampled_points[i]["flags"]` with `sample_interval_m` 91.44 (100 yd), 175 gr,
   2650 fps, `auto_zero=True`: a 200 yd zero (G1 0.505) flagged 100 and 300 yd and flags 100 and 200; a
   300 yd zero (G7 0.262) flagged 100 and 400 yd and flags 0 and 300, the CLI's `--sample-trajectory` rows.

@@ -21,21 +21,35 @@ pub(crate) fn in_caller_units(error: &BallisticsError, imperial: bool) -> String
 
 /// A flight-above-the-atmosphere message that reached the binding as text, as the engine words
 /// it in m/s (the lean Monte Carlo kernel reports its refusals as a `String`), reworded in fps
-/// and mph with the engine's own factors and number format. `None` for any other message.
-pub(crate) fn flight_message_in_imperial(message: &str) -> Option<String> {
+/// and mph. `muzzle_velocity_mps` and `wind_speed_mps` are the sample's own values: when they
+/// print as the message's own numbers, the new text converts THEM, so the caller's 2700 fps
+/// reads 2700.0 fps (not 2700.1, which converting the message's rounded 823.0 m/s gives). A
+/// message those values do not explain is converted from its own numbers. `None` for any other
+/// message.
+pub(crate) fn flight_message_in_imperial(
+    message: &str,
+    muzzle_velocity_mps: f64,
+    wind_speed_mps: f64,
+) -> Option<String> {
     const FPS: f64 = 0.3048;
     const MPH: f64 = 0.44704;
     let rest = message.strip_prefix("trajectory failed: at a muzzle velocity of ")?;
     let (velocity, rest) = rest.split_once(" m/s and a wind of ")?;
     let (wind, rest) = rest.split_once(" m/s the flight leaves the modelled atmosphere, which ends ")?;
     let (top, tail) = rest.split_once(" m above mean sea level")?;
-    let (velocity, wind, top): (f64, f64, f64) =
+    let (mut velocity_value, mut wind_value, top): (f64, f64, f64) =
         (velocity.parse().ok()?, wind.parse().ok()?, top.parse().ok()?);
+    if speed_text(muzzle_velocity_mps) == velocity {
+        velocity_value = muzzle_velocity_mps;
+    }
+    if speed_text(wind_speed_mps) == wind {
+        wind_value = wind_speed_mps;
+    }
     Some(format!(
         "trajectory failed: at a muzzle velocity of {} fps and a wind of {} mph the flight leaves \
          the modelled atmosphere, which ends {:.0} ft above mean sea level{tail}",
-        speed_text(velocity / FPS),
-        speed_text(wind / MPH),
+        speed_text(velocity_value / FPS),
+        speed_text(wind_value / MPH),
         top / FPS
     ))
 }
@@ -54,22 +68,32 @@ fn speed_text(speed: f64) -> String {
 mod tests {
     use super::*;
 
+    const METRIC: &str = "trajectory failed: at a muzzle velocity of 823.0 m/s and a wind of 44.7 \
+                          m/s the flight leaves the modelled atmosphere, which ends 84000 m above \
+                          mean sea level (check the muzzle velocity, the wind and their units)";
+
     #[test]
-    fn a_metric_flight_message_is_reworded_in_fps_and_mph() {
-        let metric = "trajectory failed: at a muzzle velocity of 823.0 m/s and a wind of 44.7 \
-                      m/s the flight leaves the modelled atmosphere, which ends 84000 m above mean \
-                      sea level (check the muzzle velocity, the wind and their units)";
+    fn the_callers_own_values_are_converted_not_the_rounded_text() {
+        // 2700 fps is 822.96 m/s, which the engine prints as 823.0; 100 mph is 44.704 m/s.
+        let words = flight_message_in_imperial(METRIC, 2700.0 * 0.3048, 100.0 * 0.44704).unwrap();
         assert_eq!(
-            flight_message_in_imperial(metric).unwrap(),
-            "trajectory failed: at a muzzle velocity of 2700.1 fps and a wind of 100.0 mph \
+            words,
+            "trajectory failed: at a muzzle velocity of 2700.0 fps and a wind of 100.0 mph \
              the flight leaves the modelled atmosphere, which ends 275591 ft above mean sea level \
              (check the muzzle velocity, the wind and their units)"
         );
     }
 
     #[test]
+    fn values_the_message_does_not_print_are_not_used() {
+        // The message's own numbers convert: 823.0 m/s is 2700.1 fps.
+        let words = flight_message_in_imperial(METRIC, 1.0, 2.0).unwrap();
+        assert!(words.contains("2700.1 fps and a wind of 100.0 mph"), "{words}");
+    }
+
+    #[test]
     fn any_other_message_is_left_alone() {
-        assert_eq!(flight_message_in_imperial("trajectory did not reach target distance"), None);
-        assert_eq!(flight_message_in_imperial("trajectory failed: at a muzzle velocity of x"), None);
+        assert_eq!(flight_message_in_imperial("trajectory did not reach target distance", 1.0, 1.0), None);
+        assert_eq!(flight_message_in_imperial("trajectory failed: at a muzzle velocity of x", 1.0, 1.0), None);
     }
 }

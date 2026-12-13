@@ -319,6 +319,13 @@ pub struct PyTrajectoryResult {
     /// such as `"apex"` / `"mach_transition"` / `"zero_crossing"`).
     #[pyo3(get)]
     pub sampled_points: Option<Vec<Py<PyDict>>>,
+    /// With `enable_trajectory_sampling`: the exact downrange distances (meters, ascending) where
+    /// the path crosses the line of sight, found on the solver's dense trajectory. The sampled
+    /// rows flag the sample nearest each `"zero_crossing"`; a coarse `sample_interval_m` can put
+    /// two crossings between the same two samples, so these are the distances to quote. Empty
+    /// without sampling and when the path never crosses the line.
+    #[pyo3(get)]
+    pub line_of_sight_crossings_m: Vec<f64>,
     /// Mach number when the projectile enters the transonic regime, if it does (MBA-1295
     /// passthrough of `TrajectoryResult::transonic_mach`).
     #[pyo3(get)]
@@ -367,6 +374,7 @@ impl PyTrajectoryResult {
             impact_energy_ftlbs: result.impact_energy / JOULES_PER_FOOT_POUND,
             points: points?,
             sampled_points,
+            line_of_sight_crossings_m: result.line_of_sight_crossings_m.clone(),
             transonic_mach: result.transonic_mach,
         })
     }
@@ -423,7 +431,8 @@ impl PyBallisticInputs {
         twist_rate_inches=None,
         is_right_twist=true,
         muzzle_angle_degrees=0.0,
-        drag_model=None
+        drag_model=None,
+        plastic_tip_length_inches=0.0
     ))]
     fn new(
         bc: Option<f64>,
@@ -438,6 +447,7 @@ impl PyBallisticInputs {
         is_right_twist: bool,
         muzzle_angle_degrees: f64,
         drag_model: Option<&Bound<'_, PyAny>>,
+        plastic_tip_length_inches: f64,
     ) -> PyResult<Self> {
         let mut inner = RustBallisticInputs::default();
         // A BC is never flown without the drag model it was published for. A model given as a
@@ -462,6 +472,9 @@ impl PyBallisticInputs {
         inner.bullet_mass = bullet_weight_grains * GRAINS_TO_KG;
         inner.muzzle_velocity = muzzle_velocity_fps * FPS_TO_MPS;
         inner.bullet_diameter = bullet_diameter_inches * INCHES_TO_METERS;
+        // A plastic tip is part of the bullet's whole length, which has to be stated.
+        crate::inputs::plastic_tip_refusal(plastic_tip_length_inches, bullet_length_inches.unwrap_or(0.0))?;
+        inner.plastic_tip_length = plastic_tip_length_inches * INCHES_TO_METERS;
         // Left out, the length and twist are the CLI's: the engine's mass-based length estimate
         // and Miller-inverse twist for this bullet and velocity.
         let bullet_length_inches = bullet_length_inches.unwrap_or_else(|| {
@@ -594,6 +607,18 @@ impl PyBallisticInputs {
     #[setter]
     fn set_bullet_length_inches(&mut self, v: f64) {
         self.inner.bullet_length = v * INCHES_TO_METERS;
+    }
+
+    /// The length of the plastic tip, inches, part of `bullet_length_inches` (0 = no tip). A tip
+    /// raises the gyroscopic stability the Courtney & Miller way. A tip that is negative, not
+    /// finite or not shorter than the bullet is refused when the solver is built.
+    #[getter]
+    fn plastic_tip_length_inches(&self) -> f64 {
+        self.inner.plastic_tip_length / INCHES_TO_METERS
+    }
+    #[setter]
+    fn set_plastic_tip_length_inches(&mut self, v: f64) {
+        self.inner.plastic_tip_length = v * INCHES_TO_METERS;
     }
 
     #[getter]
@@ -1044,6 +1069,7 @@ fn ballistics_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(pyo3::wrap_pyfunction!(effects::compute_spin_drift_advanced, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(effects::compute_spin_drift, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(effects::compute_stability_coefficient, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(effects::miller_stability, m)?)?;
 
     // Versioned JSON command bridge: one string-in/string-out entry point onto every
     // command the engine's service layer exposes (solve, cards, truing, profiles, ...).

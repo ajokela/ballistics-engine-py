@@ -1624,8 +1624,10 @@ def test_engine_0_53_changes():
     #    CLI's `trajectory -v 2650 -b BC -m 175 -d 0.308 --drag-model M --auto-zero Z --max-range 600
     #    --bore-height 0 --ignore-ground-impact --sample-trajectory --sample-interval 91.44 -o json`,
     #    whose sampled rows flag these yards. 0.52.0 flagged the first sample past each crossing:
-    #    [100, 300] and [100, 400].
-    for model, bc, zero, want in (("G1", 0.505, 200.0, [100.0, 200.0]), ("G7", 0.262, 300.0, [0.0, 300.0])):
+    #    [100, 300] and [100, 400]. Engine 0.54.0 flags the sample nearest each EXACT crossing (the G1
+    #    200 yd zero crosses at 36.2 and 200.0 yd, so 0 and 200; 0.53.0 flagged 100 and 200 from a sign
+    #    change between samples).
+    for model, bc, zero, want in (("G1", 0.505, 200.0, [0.0, 200.0]), ("G7", 0.262, 300.0, [0.0, 300.0])):
         d = {"bc": bc, "drag_model": model, "bullet_weight_grains": 175.0, "muzzle_velocity_fps": 2650.0,
              "bullet_diameter_inches": 0.308, "zero_distance_yards": zero, "enable_trajectory_sampling": True,
              "sample_interval_m": 91.44}
