@@ -18,6 +18,7 @@ from ballistics_engine import (
     BallisticInputs,
     TrajectorySolver,
     bridge_call,
+    fast_integrate,
     compute_stability_advanced,
     miller_stability,
     monte_carlo_parallel,
@@ -104,6 +105,24 @@ def test_bridge_takes_the_tip():
           not out["ok"] and out["error"]["details"]["error"]["path"] == "$.projectile.plastic_tip_length_m", out)
 
 
+def test_fast_integrate_spin_drift_and_tip():
+    print("test_fast_integrate_spin_drift_and_tip")
+    d = dict(TIPPED, bullet_weight_grains=168.0, bullet_length_inches=1.2, bc=0.475)
+    state = np.array([0, 0, 0, 823.0, 0, 0.0])
+    air = np.array([0.0, 15.0, 1013.25, 1.0])
+
+    def lateral(**extra):
+        r = fast_integrate(dict(d, **extra), [], 914.4, 0.0, state, (0.0, 30.0), air)
+        return r["success"], r["y"][-1][2] if r["y"].shape[0] != 6 else r["y"][2][-1]
+
+    ok0, z0 = lateral()
+    ok1, z1 = lateral(use_enhanced_spin_drift=True)
+    check("without the switch there is no spin drift", ok0 and z0 == 0.0, z0)
+    check("use_enhanced_spin_drift adds the Litz drift (about 0.28 m at 1000 yd)", ok1 and 0.27 < z1 < 0.28, z1)
+    ok2, z2 = lateral(use_enhanced_spin_drift=True, plastic_tip_length_inches=0.1)
+    check("a tip in the dict flies", ok2 and z2 != z1, (z1, z2))
+
+
 def test_subsonic_floor():
     print("test_subsonic_floor")
     # Below 1120 ft/s Miller's velocity factor keeps its 1120 ft/s value: a load at 1000 fps has
@@ -162,7 +181,7 @@ def test_refusal_values_are_the_callers():
 
 
 if __name__ == "__main__":
-    for test in (test_plastic_tip, test_bridge_takes_the_tip, test_subsonic_floor, test_sigma_interval, test_exact_crossings,
+    for test in (test_plastic_tip, test_bridge_takes_the_tip, test_fast_integrate_spin_drift_and_tip, test_subsonic_floor, test_sigma_interval, test_exact_crossings,
                  test_refusal_values_are_the_callers):
         try:
             test()

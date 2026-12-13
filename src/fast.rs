@@ -201,6 +201,8 @@ fn failed_flight_message(bi: &::ballistics_engine::BallisticInputs, d: Diagnosis
         shooting_angle: bi.shooting_angle,
         bullet_diameter: bi.bullet_diameter,
         bullet_length: bi.bullet_length,
+        // The dict's tip (metres after `geometry_mass_to_si`), as `fast_integrate_with_segments` reads it.
+        plastic_tip_length: bi.plastic_tip_length,
         twist_rate: bi.twist_rate,
         cd_scale: bi.cd_scale,
         custom_drag_reference: bi.custom_drag_reference,
@@ -215,7 +217,7 @@ fn failed_flight_message(bi: &::ballistics_engine::BallisticInputs, d: Diagnosis
         Err(::ballistics_engine::trajectory_integration::KernelInputError::FlightAboveAtmosphere(
             flight,
         )) => flight.message_in(false),
-        Err(error) => error.to_string(),
+        Err(error) => error.to_string(), // includes KernelInputError::PlasticTip
         Ok(_) => "the integration failed: a step reached a non-finite state (check the inputs and \
                   their units)"
             .to_string(),

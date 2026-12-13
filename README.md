@@ -83,6 +83,11 @@ Linux put its `LIBDIR` on `LD_LIBRARY_PATH` (the new `rust-tests` CI job does). 
   .308, 1:10, 10 mph from the right: 0.070 to 0.477 MOA). This binding exposes no standalone jump helper, so
   the only jump it flies is the solver's `enable_aerodynamic_jump`, which was already Litz's estimator and
   moves only with the Sg above (the subsonic floor and a tip).
+- **`fast_integrate` and the tip.** `fast_integrate` flies the dict's plastic tip (it reads the bullet geometry),
+  and its failure `message` now names a tip the engine refuses. The engine's raw integrator now adds the
+  Litz spin drift for `enable_spin_drift`; `fast_integrate` already did through `use_enhanced_spin_drift`
+  and does not move (168 gr, 0.475 G7, 2700 fps, 1000 yd: 0.2770 m of lateral drift with the switch on,
+  0.0 off, the same on the 0.53.0-era and the current engine).
 - **`miss_radii` carries a confidence interval for sigma:** `rayleigh_sigma_lower`, `rayleigh_sigma_upper`
   and `sigma_confidence` (0.9), in meters like the rest: the chi-square interval with 2(n - 1) degrees of
   freedom.
