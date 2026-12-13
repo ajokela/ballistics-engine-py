@@ -1696,12 +1696,13 @@ def test_engine_0_53_changes():
     check("enable_coriolis with a latitude flies", abs(_interp_at(lat.points, 600.0, "z")) > 0.0)
 
     # 6. A flight that leaves the modelled atmosphere names its speeds, not the station temperature.
-    #    The engine's own wording (0.52.0 said `temperature_c = 15: the air aloft would fall below
-    #    absolute zero ...`).
+    #    The engine's wording in the caller's units, fps and mph for this imperial API (0.52.0 said
+    #    `temperature_c = 15: the air aloft would fall below absolute zero ...`; 0.53.0 worded it in
+    #    m/s whatever the units).
     absurd = BallisticInputs(bc=0.462, drag_model="G1", bullet_weight_grains=168.0, muzzle_velocity_fps=2700.0,
                              bullet_diameter_inches=0.308, muzzle_angle_degrees=30.0)
-    want = ("Trajectory calculation failed: trajectory failed: at a muzzle velocity of 823.0 m/s and a wind of "
-            "4.470e299 m/s the flight leaves the modelled atmosphere, which ends 84000 m above mean sea level "
+    want = ("Trajectory calculation failed: trajectory failed: at a muzzle velocity of 2700.0 fps and a wind of "
+            "1.000e300 mph the flight leaves the modelled atmosphere, which ends 275591 ft above mean sea level "
             "(check the muzzle velocity, the wind and their units)")
     try:
         TrajectorySolver(absurd, wind=WindConditions(speed_mph=1e300, direction_degrees=90.0)).solve()

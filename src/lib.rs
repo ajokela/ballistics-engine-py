@@ -43,6 +43,7 @@ mod fast;
 mod helpers;
 mod inputs;
 mod montecarlo;
+mod refusal;
 
 // Unit conversion constants
 const GRAINS_TO_KG: f64 = 0.00006479891;
@@ -822,8 +823,9 @@ impl PyTrajectorySolver {
             )
             .map_err(|e| {
                 PyRuntimeError::new_err(format!(
-                    "Unable to find zero angle for zero distance {} yards: {e}",
-                    zero_distance_m / YARDS_TO_METERS
+                    "Unable to find zero angle for zero distance {} yards: {}",
+                    zero_distance_m / YARDS_TO_METERS,
+                    crate::refusal::in_caller_units(&e, true)
                 ))
             })?;
             // A zero copied onto separate flight inputs carries the horizontal zero offsets in
@@ -852,7 +854,10 @@ impl PyTrajectorySolver {
 
     fn solve(&self, py: Python) -> PyResult<PyTrajectoryResult> {
         let result = self.solver.solve()
-            .map_err(|e| PyValueError::new_err(format!("Trajectory calculation failed: {}", e)))?;
+            .map_err(|e| PyValueError::new_err(format!(
+                "Trajectory calculation failed: {}",
+                crate::refusal::in_caller_units(&e, true)
+            )))?;
 
         PyTrajectoryResult::from_rust(result, self.bullet_mass_kg, self.line_of_sight_m, py)
     }
@@ -993,7 +998,8 @@ pub fn auto_zero_inputs(
     )
     .map_err(|e| {
         PyRuntimeError::new_err(format!(
-            "Unable to find zero angle for target distance {zero_distance_yards} yards: {e}"
+            "Unable to find zero angle for target distance {zero_distance_yards} yards: {}",
+            crate::refusal::in_caller_units(&e, true)
         ))
     })
 }

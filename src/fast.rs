@@ -36,7 +36,9 @@ fn to_wind_segments(segments: Vec<(f64, f64, f64)>) -> Vec<WindSegment> {
 
 /// Fast fixed-step trajectory integration over ballistics-engine's RK45 kernel.
 /// Mirrors `ballistics_rust.fast_integrate_rust` exactly: same positional args and
-/// the same `{t, y, t_events, success}` return contract the app's integrator reads.
+/// the same `{t, y, t_events, success}` return contract the app's integrator reads, plus a
+/// `message`: `None` when the flight succeeded, else why it failed in the engine's words (the
+/// kernel is SI, so a flight above the atmosphere names its speeds in m/s).
 ///
 /// Keys of `inputs` that this function never reads, because the state, wind and air come as
 /// arguments: `muzzle_velocity`/`muzzle_angle` (the state carries them), `wind_speed`/`wind_angle`
@@ -67,6 +69,7 @@ pub fn fast_integrate<'py>(
     use ::ballistics_engine::fast_trajectory::{fast_integrate_with_segments, FastIntegrationParams};
 
     let mut bi = ballistic_inputs_from_dict(inputs)?;
+    crate::inputs::warn_unread_keys(py, inputs, "fast_integrate inputs", crate::inputs::KERNEL_UNREAD_KEYS)?;
     // ballistics-engine >= 0.16.0: fast_integrate reads bullet_mass as kg (SI).
     geometry_mass_to_si(&mut bi);
     refuse_powder_model("fast_integrate", &bi)?;
@@ -104,6 +107,16 @@ pub fn fast_integrate<'py>(
     // inputs' humidity (a percent); a refused tuple/humidity surfaces as ValueError with the
     // engine's message.
     let atmosphere = legacy_atmosphere((ap[0], ap[1], ap[2], ap[3]), bi.humidity_percent)?;
+    // Kept for the failed solution's message: the kernel reports a failure as `success=False`
+    // only.
+    let diagnosis = DiagnosisInput {
+        atmosphere,
+        atmo_sock: atmo_sock.clone(),
+        wind_segments: to_wind_segments(wind_segments.clone()),
+        horiz,
+        initial_state: initial_state_arr,
+        t_span,
+    };
     let params = FastIntegrationParams {
         horiz,
         vert,
@@ -114,6 +127,11 @@ pub fn fast_integrate<'py>(
     };
 
     let solution = fast_integrate_with_segments(&bi, to_wind_segments(wind_segments), params);
+    let message = if solution.success {
+        None
+    } else {
+        Some(failed_flight_message(&bi, diagnosis))
+    };
 
     let dict = PyDict::new(py);
     dict.set_item("t", PyArray1::from_vec(py, solution.t))?;
@@ -126,7 +144,82 @@ pub fn fast_integrate<'py>(
     }
     dict.set_item("t_events", t_events)?;
     dict.set_item("success", solution.success)?;
+    // Why it failed, in the engine's words (the kernel's SI: m/s); `None` on success.
+    dict.set_item("message", message)?;
     Ok(dict)
+}
+
+/// What `fast_integrate` flew, kept to say why the flight failed.
+struct DiagnosisInput {
+    atmosphere: ::ballistics_engine::KernelAtmosphere,
+    atmo_sock: Option<::ballistics_engine::atmosphere::AtmoSock>,
+    wind_segments: Vec<WindSegment>,
+    horiz: f64,
+    initial_state: [f64; 6],
+    t_span: (f64, f64),
+}
+
+/// The engine's message for a `fast_integrate` flight that failed. The fast kernel returns a
+/// failed solution (`success=False`) with no reason, so the same flight is run through the
+/// kernel that reports one (`try_integrate_trajectory`), which refuses malformed wind or
+/// downrange air, and names a flight carried above the atmosphere or into air that cannot exist
+/// aloft. A failure it cannot name (a state that went non-finite for another reason) says so.
+fn failed_flight_message(bi: &::ballistics_engine::BallisticInputs, d: DiagnosisInput) -> String {
+    use ::ballistics_engine::trajectory_integration::{try_integrate_trajectory, TrajectoryParams};
+    use nalgebra::Vector3;
+
+    // The same Coriolis axes `fast_integrate_with_segments` builds.
+    let omega_vector = if bi.enable_coriolis && bi.latitude.is_some() {
+        let omega_earth = 7.2921159e-5;
+        let lat_rad = bi.latitude.unwrap_or(0.0).to_radians();
+        let azimuth = bi.shot_azimuth;
+        Some(Vector3::new(
+            omega_earth * lat_rad.cos() * azimuth.cos(),
+            omega_earth * lat_rad.sin(),
+            -omega_earth * lat_rad.cos() * azimuth.sin(),
+        ))
+    } else {
+        None
+    };
+    let params = TrajectoryParams {
+        mass_kg: bi.bullet_mass,
+        bc: bi.bc_value,
+        drag_model: bi.bc_type,
+        wind_segments: d.wind_segments,
+        atmosphere: d.atmosphere,
+        omega_vector,
+        enable_spin_drift: bi.use_enhanced_spin_drift,
+        enable_magnus: bi.enable_magnus,
+        enable_coriolis: bi.enable_coriolis,
+        target_distance_m: d.horiz,
+        enable_wind_shear: bi.enable_wind_shear,
+        wind_shear_model: bi.wind_shear_model.clone(),
+        shooter_altitude_m: bi.altitude,
+        latitude_deg: bi.latitude,
+        wind_layers: bi.wind_layers.clone(),
+        is_twist_right: bi.is_twist_right,
+        shooting_angle: bi.shooting_angle,
+        bullet_diameter: bi.bullet_diameter,
+        bullet_length: bi.bullet_length,
+        twist_rate: bi.twist_rate,
+        cd_scale: bi.cd_scale,
+        custom_drag_reference: bi.custom_drag_reference,
+        custom_drag_table: bi.custom_drag_table.clone(),
+        bc_segments: bi.bc_segments.clone(),
+        use_bc_segments: bi.use_bc_segments,
+        bc_segments_data: bi.bc_segments_data.clone(),
+        ground_threshold: -1000.0,
+        atmo_sock: d.atmo_sock,
+    };
+    match try_integrate_trajectory(d.initial_state, d.t_span, params, "RK45", 1e-6, 0.01) {
+        Err(::ballistics_engine::trajectory_integration::KernelInputError::FlightAboveAtmosphere(
+            flight,
+        )) => flight.message_in(false),
+        Err(error) => error.to_string(),
+        Ok(_) => "the integration failed: a step reached a non-finite state (check the inputs and \
+                  their units)"
+            .to_string(),
+    }
 }
 
 /// The powder model adjusts the NOMINAL muzzle velocity, and these kernels integrate from the
@@ -202,6 +295,7 @@ pub fn derivatives<'py>(
     let atmos_tuple = (atmos_array[0], atmos_array[1], atmos_array[2], atmos_array[3]);
 
     let mut bi = ballistic_inputs_from_dict(inputs)?;
+    crate::inputs::warn_unread_keys(py, inputs, "derivatives inputs", crate::inputs::KERNEL_UNREAD_KEYS)?;
     geometry_mass_to_si(&mut bi);
 
     ::ballistics_engine::wind_shear::validate_wind_shear_inputs(&bi)
@@ -372,7 +466,8 @@ pub fn calculate_zero_angle(
     )
     .map_err(|e| {
         PyRuntimeError::new_err(format!(
-            "Unable to find zero angle for target distance {target_distance_yards} yards: {e}"
+            "Unable to find zero angle for target distance {target_distance_yards} yards: {}",
+            crate::refusal::in_caller_units(&e, true)
         ))
     })
 }

@@ -2,6 +2,66 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
+## Unreleased
+
+Changes since 0.53.0 (engine 0.53.0). Numbers are from running this binding with the 0.53.0 wheel
+against this one.
+
+**A refusal that names speeds uses your units.** A flight carried above the modelled atmosphere (an
+absurd muzzle velocity or wind) always named its speeds in m/s, though this API takes fps and mph. The
+imperial entry points now say fps, mph and feet, as the CLI's `--units imperial` does: `TrajectorySolver`
+(`solve` and `auto_zero=True`), `auto_zero_inputs`, `calculate_zero_angle`, `run_monte_carlo` and
+`monte_carlo_parallel`. A 2700 fps load in a `1e300` mph wind was `... at a muzzle velocity of 823.0 m/s
+and a wind of 4.470e299 m/s the flight leaves the modelled atmosphere, which ends 84000 m above mean
+sea level ...` and is now `... at a muzzle velocity of 2700.0 fps and a wind of 1.000e300 mph the flight
+leaves the modelled atmosphere, which ends 275591 ft above mean sea level ...`. `fast_integrate` takes an
+SI state, and `bridge_call` speaks SI, so both keep m/s. The engine words a Monte Carlo kernel failure as
+text in m/s; `monte_carlo_parallel(..., use_full_solver=False)` rewords it from that text, so its speeds
+carry the engine's printed digits (an 823.0 m/s launch reads 2700.1 fps, not 2700.0).
+
+**`fast_integrate` and `monte_carlo_parallel` say why a flight failed.** `fast_integrate` returns a
+`message` beside `success`: `None` when it succeeded, else the engine's reason (a flight above the
+atmosphere in m/s, a malformed wind segment or atmosphere zone by name, or a step that reached a
+non-finite state). A launch with a vertical speed of `5e8` m/s read `success=False` with nothing else;
+it now reads `trajectory failed: at a muzzle velocity of 5.000e8 m/s and a wind of 0.0 m/s the flight
+leaves the modelled atmosphere ...`. `monte_carlo_parallel`'s `metadata` gains `failure_messages`, each
+distinct reason mapped to the number of runs it ended (`{}` when none failed; a sample that stopped short
+of the target is `trajectory did not reach target distance`). Before, a refused run was only a count in
+`failed_runs`.
+
+**Monte Carlo results carry the miss radii.** `run_monte_carlo` returns `miss_radii`, and
+`monte_carlo_parallel` returns `dispersion["miss_radii"]`: the measured mean radius and R50 (the CEP),
+R90, R95 and R99 about the group's own centre, and the Rayleigh (circular normal) sigma, mean radius and
+R50 to R99, in meters, with the field names of the CLI's `monte-carlo -o json` `dispersion` and
+`ballistics-r`: `n`, `center_x`, `center_y`, `mean_radius`, `r50`, `r90`, `r95`, `r99`, `rayleigh_sigma`,
+`rayleigh_mean_radius`, `rayleigh_r50`, `rayleigh_r90`, `rayleigh_r95`, `rayleigh_r99`,
+`measured_supported` (a dict by `r50`, `r90`, `r95`, `r99`) and `min_shots_beyond` (10). A measured
+percentile with fewer than 10 shots beyond it (R50 needs 20 shots, R90 100, R95 200, R99 1000) is low and
+noisy: read the Rayleigh figure for a small group. `run_monte_carlo`'s group is the samples that reached
+the target plane (lateral = `impact_positions_yz_m`'s second value, vertical = its first); it is `None`
+with fewer than two. `monte_carlo_parallel`'s group is wind drift and drop. Radii are measured about the
+group's mean, so they differ from `target_plane_cep_m`, which measures each miss from the point of aim.
+
+**Names an entry point never reads.** An inputs dict already warned for a key no entry point reads, and
+the typed classes (`BallisticInputs`, `WindConditions`, `AtmosphericConditions`, `TrajectorySolver`)
+already refuse an unknown keyword or attribute. Two gaps are closed. `fast_integrate` and `derivatives`
+take the muzzle angle in the state, the wind in `wind_segments` and the station air in `atmo_params`, so a
+dict's `muzzle_angle`, `wind_speed`, `wind_angle`, `temperature` and `pressure` flew nothing there; each
+now raises a `UserWarning` naming the argument to use. And `enable_spin_drift` (the name `fast_integrate`'s
+callers know) in a dict now warns `did you mean 'use_enhanced_spin_drift'`; the dict's switch is
+`use_enhanced_spin_drift`. The bridge already refuses an unknown field (`unknown_field`).
+
+**`cargo test` runs.** The crate's Rust unit tests aborted on a missing Python symbol, because the
+`extension-module` feature leaves libpython unresolved. The feature is now optional and maturin turns it
+on (`features = ["extension-module"]` in `pyproject.toml`), so wheels are unchanged and `cargo test` links
+libpython. It needs a Python the test binary can load at run time: point `PYO3_PYTHON` at one, and on
+Linux put its `LIBDIR` on `LD_LIBRARY_PATH` (the new `rust-tests` CI job does). The Python checks stay
+`python test_*.py` after `maturin develop`.
+
+**A dict's `shooting_angle` over a quarter turn warns.** `shooting_angle` is radians and `wind_angle` is
+degrees, so `shooting_angle=20` flew a 1145.9 degree slope; it now warns, naming `shooting_angle_degrees`,
+and the value still flies as given.
+
 ## Updating to 0.53.0
 
 This covers the move from 0.52.0 (engine 0.52.0) to 0.53.0 (engine 0.53.0). Numbers are from running the

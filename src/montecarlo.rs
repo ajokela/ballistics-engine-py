@@ -10,8 +10,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::prelude::*;
 use ::ballistics_engine::monte_carlo::{
-    calculate_cep, calculate_confidence_ellipse, percentile, sample_points_for_visualization,
-    solve_trajectory_for_monte_carlo_with_station_presence, TrajectoryOutput,
+    calculate_cep, calculate_confidence_ellipse, percentile, radial_dispersion,
+    sample_points_for_visualization, solve_trajectory_for_monte_carlo_with_station_presence,
+    RadialDispersion, TrajectoryOutput, MEASURED_PERCENTILE_MIN_SHOTS_BEYOND,
 };
 use ::ballistics_engine::atmosphere::{
     calculate_atmosphere, resolve_station_conditions_with_presence, PressureReferenceMode,
@@ -149,13 +150,47 @@ fn point_at_range(points: &[RustTrajectoryPoint], target_range: f64) -> Option<(
 ///
 /// `presence` says which of `ri`'s temperature and pressure are readings; the solve, the Mach
 /// number and the spin-drift Sg all use the same station air it resolves to.
+/// A group's miss radii as a dict, in meters, with the CLI's `monte-carlo -o json` `dispersion`
+/// field names (and `ballistics-r`'s `radial_dispersion()`): `n`, `center_x`, `center_y` (the
+/// centre the radii are measured from), the measured `mean_radius`, `r50` (the CEP), `r90`,
+/// `r95`, `r99`, the Rayleigh (circular normal) `rayleigh_sigma`, `rayleigh_mean_radius` and
+/// `rayleigh_r50` ... `rayleigh_r99`, `measured_supported` (`r50`, `r90`, `r95`, `r99`: whether
+/// at least `min_shots_beyond` shots lie beyond that measured radius) and `min_shots_beyond`.
+fn radial_dispersion_dict<'py>(py: Python<'py>, d: &RadialDispersion) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("n", d.n)?;
+    out.set_item("center_x", d.center_x)?;
+    out.set_item("center_y", d.center_y)?;
+    out.set_item("mean_radius", d.mean_radius)?;
+    out.set_item("r50", d.r50)?;
+    out.set_item("r90", d.r90)?;
+    out.set_item("r95", d.r95)?;
+    out.set_item("r99", d.r99)?;
+    out.set_item("rayleigh_sigma", d.rayleigh_sigma)?;
+    out.set_item("rayleigh_mean_radius", d.rayleigh_mean_radius)?;
+    out.set_item("rayleigh_r50", d.rayleigh_r50)?;
+    out.set_item("rayleigh_r90", d.rayleigh_r90)?;
+    out.set_item("rayleigh_r95", d.rayleigh_r95)?;
+    out.set_item("rayleigh_r99", d.rayleigh_r99)?;
+    let supported = PyDict::new(py);
+    for (name, p) in [("r50", 0.50), ("r90", 0.90), ("r95", 0.95), ("r99", 0.99)] {
+        supported.set_item(name, d.measured_is_supported(p))?;
+    }
+    out.set_item("measured_supported", supported)?;
+    out.set_item("min_shots_beyond", MEASURED_PERCENTILE_MIN_SHOTS_BEYOND)?;
+    Ok(out)
+}
+
+/// Why a sample that flew but never reached the target distance is a failed run.
+const SHORT_OF_TARGET: &str = "trajectory did not reach target distance";
+
 fn solve_via_full_solver(
     ri: &RustBallisticInputs,
     presence: StationAtmospherePresence,
-) -> Option<TrajectoryOutput> {
+) -> Result<TrajectoryOutput, String> {
     let target_distance_m = ri.target_distance;
     if !(target_distance_m.is_finite() && target_distance_m > 0.0) {
-        return None;
+        return Err("target_distance must be a positive, finite distance".to_string());
     }
 
     let wind = RustWindConditions {
@@ -178,17 +213,21 @@ fn solve_via_full_solver(
         RustTrajectorySolver::new_with_station_presence(ri.clone(), wind, atmosphere, presence);
     solver.set_max_range(solver_max_range);
 
-    let result = solver.solve().ok()?;
+    // The refusal is worded in the caller's units: the dict's velocities are fps.
+    let result = solver
+        .solve()
+        .map_err(|e| crate::refusal::in_caller_units(&e, true))?;
 
     // Mirror solve_trajectory_for_monte_carlo's reachability gate: exclude samples that fell
     // short of the target distance rather than silently reporting a too-short impact at the
     // target downrange, which would poison mean/stddev/CEP aggregation.
     if result.max_range < target_distance_m * 0.999 {
-        return None;
+        return Err(SHORT_OF_TARGET.to_string());
     }
 
     let (final_y, final_z, final_vel, final_energy, final_time) =
-        point_at_range(&result.points, target_distance_m)?;
+        point_at_range(&result.points, target_distance_m)
+            .ok_or_else(|| SHORT_OF_TARGET.to_string())?;
 
     // Same atmosphere resolution the solver above and solve_trajectory_for_monte_carlo use, so
     // `mach` here matches the air flown and the fast path's for identical inputs.
@@ -224,7 +263,7 @@ fn solve_via_full_solver(
         0.0
     };
 
-    Some(TrajectoryOutput {
+    Ok(TrajectoryOutput {
         drop,
         wind_drift: final_z,
         time: final_time,
@@ -236,6 +275,11 @@ fn solve_via_full_solver(
     })
 }
 
+/// `metadata["failure_messages"]` maps each reason a run failed to the number of runs it ended
+/// (empty when none failed); a flight above the atmosphere names its speeds in fps and mph.
+/// `dispersion["miss_radii"]` holds the group's miss radii in meters about its own centre
+/// (lateral = wind drift, vertical = drop; see `run_monte_carlo`), `None` if a statistic overflows.
+///
 /// `use_full_solver` (MBA-1295 Phase 3, default `true` — 1000 full-solver samples cost ~0.3 s
 /// absolute, well inside any request budget; the fast kernel remains as an opt-out): when true, each sample is evaluated
 /// via the full `ballistics_engine::TrajectorySolver` (`solve_via_full_solver`) instead of the
@@ -324,19 +368,26 @@ pub fn monte_carlo_parallel<'py>(
                 if use_full_solver {
                     solve_via_full_solver(&ri, presence)
                 } else {
-                    solve_trajectory_for_monte_carlo_with_station_presence(&ri, presence).ok()
+                    solve_trajectory_for_monte_carlo_with_station_presence(&ri, presence)
+                        .map_err(|message| crate::refusal::flight_message_in_imperial(&message).unwrap_or(message))
                 }
             })
             .collect::<Vec<_>>()
     };
-    let results: Vec<Option<TrajectoryOutput>> = match &pool {
+    let results: Vec<Result<TrajectoryOutput, String>> = match &pool {
         Some(p) => p.install(run),
         None => run(),
     };
 
-    let valid: Vec<&TrajectoryOutput> = results.iter().filter_map(|r| r.as_ref()).collect();
+    let valid: Vec<&TrajectoryOutput> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
     let valid_runs = valid.len();
     let failed_runs = results.len() - valid_runs;
+    // Why the failed runs failed: each distinct message and how many runs it ended.
+    let mut failure_messages: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for message in results.iter().filter_map(|r| r.as_ref().err()) {
+        *failure_messages.entry(message.as_str()).or_insert(0) += 1;
+    }
 
     let out = PyDict::new(py);
 
@@ -428,6 +479,15 @@ pub fn monte_carlo_parallel<'py>(
         el.set_item("semi_minor_inches", h * M_TO_INCHES)?;
         el.set_item("rotation_deg", rot)?;
         disp.set_item("ellipse", el)?;
+        // The group's miss radii about its own centre (lateral = wind drift, vertical = drop), in
+        // meters: None when a statistic overflows.
+        disp.set_item(
+            "miss_radii",
+            match radial_dispersion(&wd, &dr) {
+                Some(d) => Some(radial_dispersion_dict(py, &d)?),
+                None => None,
+            },
+        )?;
         let pts2: Vec<(f64, f64)> = pts.iter().map(|(x, y)| (*x, *y)).collect();
         disp.set_item("sample_points", pts2)?;
         out.set_item("dispersion", disp)?;
@@ -446,6 +506,13 @@ pub fn monte_carlo_parallel<'py>(
             0.0
         },
     )?;
+    // `{message: count}` for the runs that failed, empty when none did: the engine's own words,
+    // for a flight above the atmosphere in fps and mph.
+    let failures = PyDict::new(py);
+    for (message, count) in &failure_messages {
+        failures.set_item(message, count)?;
+    }
+    meta.set_item("failure_messages", failures)?;
     out.set_item("metadata", meta)?;
 
     Ok(out)
@@ -475,6 +542,15 @@ pub fn monte_carlo_parallel<'py>(
 /// `wind_speed_std_dev` 1.0 m/s (CLI 1 mph), `azimuth_std_dev` 0.001 rad (CLI has no flag),
 /// `wind_direction_std_dev` 0.001 rad (CLI 0.0 deg), `base_wind_speed` and
 /// `base_wind_direction` 0. `hit_radius_m` defaults to the engine's 0.3 m (CLI 0.3 m).
+///
+/// The result's `miss_radii` is the group's miss-radius statistics, in meters, of the samples that
+/// reached the target plane about their own mean point of impact (lateral = `impact_positions_yz_m`'s
+/// z, vertical = its y): the CLI's `monte-carlo -o json` `dispersion` fields `n`, `center_x`,
+/// `center_y`, the measured `mean_radius`, `r50` (CEP), `r90`, `r95`, `r99`, the Rayleigh
+/// `rayleigh_sigma`, `rayleigh_mean_radius`, `rayleigh_r50` ... `rayleigh_r99`, and
+/// `measured_supported` / `min_shots_beyond` (a measured percentile is well supported only with at
+/// least 10 shots beyond it: read the Rayleigh figure for a small group). `None` with fewer than 2
+/// arrivals.
 ///
 /// `wind`/`atmo` override the inputs dict's own `wind_speed`/`wind_angle` and
 /// `temperature`/`pressure`/`humidity`/`altitude` (the engine function derives its
@@ -564,11 +640,17 @@ pub fn run_monte_carlo<'py>(
         None,
         presence,
     )
-    .map_err(|e| PyValueError::new_err(format!("Monte Carlo run failed: {e}")))?;
+    .map_err(|e| {
+        PyValueError::new_err(format!(
+            "Monte Carlo run failed: {}",
+            crate::refusal::in_caller_units(&e, true)
+        ))
+    })?;
 
     let radius = hit_radius_m.unwrap_or(DEFAULT_HIT_RADIUS_M);
     let hit_probability = results.hit_probability(radius);
     let target_plane_cep_m = results.target_plane_cep();
+    let dispersion = results.target_plane_dispersion();
     let target_arrival_count = results.target_arrival_count();
     let target_shortfall_fraction = results.target_shortfall_fraction();
     let num_samples = results.impact_positions.len();
@@ -588,5 +670,14 @@ pub fn run_monte_carlo<'py>(
     out.set_item("ranges_m", results.ranges)?;
     out.set_item("impact_velocities_mps", results.impact_velocities)?;
     out.set_item("impact_positions_yz_m", impact_positions_yz_m)?;
+    // Miss radii of the samples that reached the target plane, about their own mean point of
+    // impact, in meters (see `radial_dispersion_dict`); None with fewer than 2 arrivals.
+    out.set_item(
+        "miss_radii",
+        match dispersion {
+            Some(d) => Some(radial_dispersion_dict(py, &d)?),
+            None => None,
+        },
+    )?;
     Ok(out)
 }

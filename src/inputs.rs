@@ -149,6 +149,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Names a caller is likely to type that are another key's switch: `(typed, the key it means)`.
+const RENAMED_KEYS: &[(&str, &str)] = &[
+    ("enable_spin_drift", "use_enhanced_spin_drift"),
+    ("spin_drift", "use_enhanced_spin_drift"),
+];
+
 /// Emit a `UserWarning` for every key of `d` that is not in `known`: it names the key and, when
 /// a known key is within edit distance 2, the nearest one. Never raises for an unknown key
 /// (callers may pass extra keys on purpose); `what` names the dict in the message.
@@ -163,11 +169,19 @@ pub(crate) fn warn_unknown_keys(
         if known.contains(&k.as_str()) {
             continue;
         }
-        let nearest = known
+        // A name another entry point of the API spells differently reads as that switch here
+        // (`fast_integrate`'s `enable_spin_drift` is the dict's `use_enhanced_spin_drift`).
+        let renamed = RENAMED_KEYS
             .iter()
-            .map(|c| (edit_distance(&k, c), *c))
-            .filter(|(dist, _)| *dist <= 2)
-            .min_by_key(|(dist, c)| (*dist, *c));
+            .find(|(wrong, right)| *wrong == k && known.contains(right))
+            .map(|(_, right)| (0, *right));
+        let nearest = renamed.or_else(|| {
+            known
+                .iter()
+                .map(|c| (edit_distance(&k, c), *c))
+                .filter(|(dist, _)| *dist <= 2)
+                .min_by_key(|(dist, c)| (*dist, *c))
+        });
         let msg = match nearest {
             Some((_, c)) => format!("{what}: unknown key '{k}' is not read; did you mean '{c}'?"),
             None => format!("{what}: unknown key '{k}' is not read"),
@@ -177,6 +191,37 @@ pub(crate) fn warn_unknown_keys(
     }
     Ok(())
 }
+
+/// Emit a `UserWarning` for every key of `d` in `unread` that the dict gives (a value that is not
+/// `None`): a key the inputs parser knows, but that this entry point never reads because the
+/// flight's state, wind or air come in as arguments instead. `channel` names where the value
+/// goes (for example "the initial state"). Never raises.
+pub(crate) fn warn_unread_keys(
+    py: Python<'_>,
+    d: &Bound<'_, PyDict>,
+    what: &str,
+    unread: &[(&str, &str)],
+) -> PyResult<()> {
+    for (key, channel) in unread {
+        if matches!(d.get_item(key)?, Some(v) if !v.is_none()) {
+            let msg = format!("{what}: key '{key}' is not read here; give it through {channel}");
+            let msg = std::ffi::CString::new(msg).unwrap_or_default();
+            PyErr::warn(py, &py.get_type::<pyo3::exceptions::PyUserWarning>(), &msg, 2)?;
+        }
+    }
+    Ok(())
+}
+
+/// The inputs-dict keys `fast_integrate` and `derivatives` never read, with the argument that
+/// carries the same thing: the muzzle angle is in the state, the wind is `wind_segments`, the
+/// station air is `atmo_params`.
+pub(crate) const KERNEL_UNREAD_KEYS: &[(&str, &str)] = &[
+    ("muzzle_angle", "the initial state"),
+    ("wind_speed", "wind_segments"),
+    ("wind_angle", "wind_segments"),
+    ("temperature", "atmo_params"),
+    ("pressure", "atmo_params"),
+];
 
 /// The inputs an auto-zero solve flies: the rifle's zero on a level range, as the CLI's
 /// `trajectory --auto-zero` (it builds `zero_inputs` from scratch) and the browser (it strips
