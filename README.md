@@ -2,9 +2,9 @@
 
 High-performance ballistics trajectory engine with professional physics modeling.
 
-## Unreleased
+## Updating to 0.54.0
 
-Changes since 0.53.0 (engine 0.53.0). Numbers are from running this binding with the 0.53.0 wheel
+Changes since 0.53.0, on engine 0.54.0. Numbers are from running this binding with the 0.53.0 wheel
 against this one.
 
 **A refusal that names speeds uses your units.** A flight carried above the modelled atmosphere (an
